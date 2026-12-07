@@ -8,7 +8,6 @@ import {
   IsString,
   MinLength,
 } from 'class-validator';
-import { UserRole } from '../enums/user-role.enum';
 import { UserStatus } from '../enums/user-status.enum';
 import { EUserRole } from 'src/entities/user.entity';
 
@@ -39,4 +38,3 @@ export class CreateUserDto {
   @IsBoolean()
   is_active?: boolean;
 }
-

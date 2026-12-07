@@ -29,9 +29,7 @@ import { UsersService } from './users.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { ListUsersDto } from './dto/list-users.dto';
-import {
-  UserResponseDto,
-} from './dto/user-response.dto';
+import { UserResponseDto } from './dto/user-response.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -41,7 +39,7 @@ import { PaginationResponse } from 'src/utils/common/interface';
 @ApiTags('Users Management (/users or /system/users)')
 @ApiBearerAuth('Authorization')
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(UserRole.SYSTEM_ADMIN)
+@Roles(UserRole.ADMIN)
 @Controller(['users', 'system/users'])
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
@@ -51,7 +49,7 @@ export class UsersController {
   @ApiOperation({
     summary: 'Create a new staff / user account (Admin only)',
     description:
-      'Creates a new user account with role, status, and optional linked employee ID. Accessible only by SYSTEM_ADMIN.',
+      'Creates a new user account with role, status, and optional linked employee ID. Accessible only by admin.',
   })
   @ApiResponse({
     status: HttpStatus.CREATED,
@@ -64,7 +62,7 @@ export class UsersController {
   })
   @ApiResponse({
     status: HttpStatus.FORBIDDEN,
-    description: 'Access denied. Requires SYSTEM_ADMIN role',
+    description: 'Access denied. Requires admin role',
   })
   async create(@Body() dto: CreateUserDto): Promise<UserResponseDto> {
     return this.usersService.create(dto);
@@ -162,8 +160,10 @@ export class UsersController {
   @Post('procedure/create')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
-    summary: '[BTL2 Mục 2.1 & 3.1] Tạo user qua Stored Procedure sp_insert_user',
-    description: 'Thực thi Stored Procedure có kiểm tra ràng buộc nghiệp vụ (tuổi, định dạng email, sđt...).',
+    summary:
+      '[BTL2 Mục 2.1 & 3.1] Tạo user qua Stored Procedure sp_insert_user',
+    description:
+      'Thực thi Stored Procedure có kiểm tra ràng buộc nghiệp vụ (tuổi, định dạng email, sđt...).',
   })
   async createViaProcedure(@Body() dto: CreateUserProcedureDto) {
     return this.usersService.createUserViaProcedure(dto);
@@ -172,8 +172,10 @@ export class UsersController {
   @Public()
   @Patch('procedure/:id')
   @ApiOperation({
-    summary: '[BTL2 Mục 2.1 & 3.1] Cập nhật user qua Stored Procedure sp_update_user',
-    description: 'Thực thi Stored Procedure cập nhật thông tin người dùng với kiểm tra logic.',
+    summary:
+      '[BTL2 Mục 2.1 & 3.1] Cập nhật user qua Stored Procedure sp_update_user',
+    description:
+      'Thực thi Stored Procedure cập nhật thông tin người dùng với kiểm tra logic.',
   })
   async updateViaProcedure(
     @Param('id') id: string,
@@ -185,8 +187,10 @@ export class UsersController {
   @Public()
   @Delete('procedure/:id')
   @ApiOperation({
-    summary: '[BTL2 Mục 2.1 & 3.1] Xóa user qua Stored Procedure sp_delete_user',
-    description: 'Thực thi Stored Procedure xóa người dùng. Chặn xóa nếu còn đơn vé hoặc điểm thưởng > 0.',
+    summary:
+      '[BTL2 Mục 2.1 & 3.1] Xóa user qua Stored Procedure sp_delete_user',
+    description:
+      'Thực thi Stored Procedure xóa người dùng. Chặn xóa nếu còn đơn vé hoặc điểm thưởng > 0.',
   })
   async deleteViaProcedure(@Param('id') id: string) {
     return this.usersService.deleteUserViaProcedure(id);
@@ -195,28 +199,38 @@ export class UsersController {
   @Public()
   @Get('procedure/list-with-membership')
   @ApiOperation({
-    summary: '[BTL2 Mục 2.3 & 3.2] Lấy DS user kèm thẻ hội viên qua Stored Procedure (Join 2 bảng, WHERE, ORDER BY)',
+    summary:
+      '[BTL2 Mục 2.3 & 3.2] Lấy DS user kèm thẻ hội viên qua Stored Procedure (Join 2 bảng, WHERE, ORDER BY)',
   })
-  async getListWithMembershipViaProcedure(@Query() query: QueryUserProcedureDto) {
-    return this.usersService.getUsersWithMembershipViaProcedure(query.province, query.tier);
+  async getListWithMembershipViaProcedure(
+    @Query() query: QueryUserProcedureDto,
+  ) {
+    return this.usersService.getUsersWithMembershipViaProcedure(
+      query.province,
+      query.tier,
+    );
   }
 
   @Public()
   @Get('procedure/spending-report')
   @ApiOperation({
-    summary: '[BTL2 Mục 2.3 & 3.2] Báo cáo chi tiêu theo hạng thẻ qua Stored Procedure (Aggregate, GROUP BY, HAVING, WHERE, ORDER BY)',
+    summary:
+      '[BTL2 Mục 2.3 & 3.2] Báo cáo chi tiêu theo hạng thẻ qua Stored Procedure (Aggregate, GROUP BY, HAVING, WHERE, ORDER BY)',
   })
   async getSpendingReportViaProcedure(@Query() query: QuerySpendingReportDto) {
-    return this.usersService.getUserSpendingReportViaProcedure(query.tier, query.min_total_spent);
+    return this.usersService.getUserSpendingReportViaProcedure(
+      query.tier,
+      query.min_total_spent,
+    );
   }
 
   @Public()
   @Get('function/:id/loyalty-voucher')
   @ApiOperation({
-    summary: '[BTL2 Mục 2.4 & 3.3] Tính % voucher ưu đãi qua Function fn_calculate_user_loyalty_voucher (CURSOR + LOOP + IF)',
+    summary:
+      '[BTL2 Mục 2.4 & 3.3] Tính % voucher ưu đãi qua Function fn_calculate_user_loyalty_voucher (CURSOR + LOOP + IF)',
   })
   async calculateVoucherViaFunction(@Param('id') id: string) {
     return this.usersService.calculateUserLoyaltyVoucherViaFunction(id);
   }
 }
-

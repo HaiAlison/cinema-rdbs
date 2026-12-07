@@ -15,6 +15,7 @@ import { ShowtimesModule } from './showtimes/showtimes.module';
 import { BookingsModule } from './bookings/bookings.module';
 import { DbInitModule } from './db-init/db-init.module';
 import { CombosModule } from './combos/combos.module';
+import { ReportsModule } from './reports/reports.module';
 
 @Module({
   imports: [
@@ -37,6 +38,7 @@ import { CombosModule } from './combos/combos.module';
     ShowtimesModule,
     BookingsModule,
     CombosModule,
+    ReportsModule,
     DbInitModule,
   ],
   controllers: [AppController],

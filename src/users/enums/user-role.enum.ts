@@ -1,34 +1,44 @@
-export enum UserRole {
-  SYSTEM_ADMIN = 'SYSTEM_ADMIN',
-  HR_STAFF = 'HR_STAFF',
-  SECURITY_GUARD = 'SECURITY_GUARD',
-  PRODUCTION_SUPERVISOR = 'PRODUCTION_SUPERVISOR',
-  EXECUTIVE_MANAGEMENT = 'EXECUTIVE_MANAGEMENT',
-  EMPLOYEE = 'EMPLOYEE',
-}
+import { EUserRole } from '../../entities/user.entity';
 
-export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
-  [UserRole.SYSTEM_ADMIN]: [
+/**
+ * Account roles. `EUserRole` (the `users_role_enum` Postgres type: customer / staff / admin)
+ * is the single source; `UserRole` is the name the auth layer (`@Roles`, `RolesGuard`) uses.
+ */
+export { EUserRole as UserRole };
+
+/** Cinema modules, named after the frontend route segments. */
+export type ModuleKey =
+  | 'dashboard'
+  | 'movies'
+  | 'rooms'
+  | 'showtimes'
+  | 'combos'
+  | 'bookings'
+  | 'booking'
+  | 'users'
+  | 'reports';
+
+/** Modules each role may open, returned by `GET /auth/me` as `permissions`. */
+export const ROLE_PERMISSIONS: Record<EUserRole, ModuleKey[]> = {
+  [EUserRole.ADMIN]: [
     'dashboard',
-    'employees',
-    'qr-codes',
-    'my-qr',
-    'attendance',
-    'gates',
+    'movies',
+    'rooms',
+    'showtimes',
+    'combos',
+    'bookings',
+    'booking',
+    'users',
     'reports',
-    'audit-logs',
-    'settings',
   ],
-  [UserRole.HR_STAFF]: [
+  [EUserRole.STAFF]: [
     'dashboard',
-    'employees',
-    'qr-codes',
-    'my-qr',
-    'attendance',
-    'reports',
+    'movies',
+    'rooms',
+    'showtimes',
+    'combos',
+    'bookings',
+    'booking',
   ],
-  [UserRole.SECURITY_GUARD]: ['my-qr', 'attendance', 'gates'],
-  [UserRole.PRODUCTION_SUPERVISOR]: ['dashboard', 'my-qr', 'attendance'],
-  [UserRole.EXECUTIVE_MANAGEMENT]: ['dashboard', 'my-qr', 'reports'],
-  [UserRole.EMPLOYEE]: ['my-qr'],
+  [EUserRole.CUSTOMER]: ['booking', 'bookings'],
 };

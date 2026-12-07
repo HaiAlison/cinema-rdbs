@@ -21,7 +21,7 @@ describe('AuthController', () => {
     id: 'USR-001',
     name: 'Nguyen Van Admin',
     email: 'admin@tmc.com',
-    role: UserRole.SYSTEM_ADMIN,
+    role: UserRole.ADMIN,
     status: UserStatus.ACTIVE,
     linkedEmployeeId: 'TMC-BD-0001',
   };
@@ -92,7 +92,7 @@ describe('AuthController', () => {
       });
       expect(result.accessToken).toBe('mock-access-token');
       expect(result.user.email).toBe('admin@tmc.com');
-      expect(result.user.role).toBe(UserRole.SYSTEM_ADMIN);
+      expect(result.user.role).toBe(UserRole.ADMIN);
       expect(res.cookie).toHaveBeenCalledWith(
         'refreshToken',
         'mock-refresh-token',

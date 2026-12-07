@@ -14,7 +14,7 @@ describe('UsersController', () => {
     id: 'user-uuid-1',
     name: 'Nguyen Van Test',
     email: 'test@tmc.com',
-    role: UserRole.EMPLOYEE,
+    role: UserRole.STAFF,
     status: UserStatus.ACTIVE,
     linkedEmployeeId: 'TMC-BD-0001',
     lastLogin: null,
@@ -33,7 +33,9 @@ describe('UsersController', () => {
       totalPages: 1,
     }),
     getById: jest.fn().mockResolvedValue(mockUserResponse),
-    update: jest.fn().mockResolvedValue({ ...mockUserResponse, name: 'Updated' }),
+    update: jest
+      .fn()
+      .mockResolvedValue({ ...mockUserResponse, name: 'Updated' }),
     delete: jest.fn().mockResolvedValue(undefined),
   };
 
@@ -67,7 +69,7 @@ describe('UsersController', () => {
         name: 'Nguyen Van Test',
         email: 'test@tmc.com',
         password: 'Password123',
-        role: UserRole.EMPLOYEE,
+        role: UserRole.STAFF,
         status: UserStatus.ACTIVE,
         linkedEmployeeId: 'TMC-BD-0001',
       };
@@ -107,7 +109,9 @@ describe('UsersController', () => {
   describe('delete', () => {
     it('should delete user', async () => {
       const result = await controller.delete('user-uuid-1');
-      expect(result).toEqual({ message: 'User user-uuid-1 successfully deleted' });
+      expect(result).toEqual({
+        message: 'User user-uuid-1 successfully deleted',
+      });
       expect(service.delete).toHaveBeenCalledWith('user-uuid-1');
     });
   });

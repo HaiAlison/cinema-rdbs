@@ -1,5 +1,4 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { UserRole } from '../../users/enums/user-role.enum';
 import { UserStatus } from '../../users/enums/user-status.enum';
 import { EUserRole } from 'src/entities/user.entity';
 
@@ -18,7 +17,6 @@ export class UserProfileDto {
 
   @ApiProperty({ example: true })
   is_active: boolean;
-
 }
 
 export class LoginResponseDto {
