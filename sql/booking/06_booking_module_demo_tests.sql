@@ -86,6 +86,194 @@ BEGIN
     RAISE NOTICE '>>> ĐẠT: Vòng đời CRUD + Soft Delete thành công (%, final=231200.00, deleted_at=%)', v_code, v_deleted_at;
 END $$;
 
+-- Test 1.1b: sp_insert_booking với p_seat_ids tự tính giá từ showtime + seat_type & tạo booking_detail
+DO $$
+DECLARE
+    v_user_id UUID;
+    v_st RECORD;
+    v_s1 RECORD;
+    v_s2 RECORD;
+    v_other_seat_id UUID;
+    v_new_id UUID;
+    v_dummy_id UUID;
+    v_expected_ticket NUMERIC(12,2);
+    v_actual_ticket NUMERIC(12,2);
+    v_actual_final NUMERIC(12,2);
+    v_detail_count INT;
+    v_code VARCHAR(50) := 'TEST_SEAT_' || to_char(clock_timestamp(), 'HH24MISSMS');
+BEGIN
+    RAISE NOTICE '--- TEST 1.1b: sp_insert_booking với p_seat_ids (tự tính ticket_total & tạo booking_detail) ---';
+
+    SELECT id INTO v_user_id FROM public.users WHERE deleted_at IS NULL AND is_active = TRUE ORDER BY code LIMIT 1;
+
+    SELECT st.id, st.room_id, st.base_price
+    INTO v_st
+    FROM public.showtime st
+    JOIN public.room r ON r.id = st.room_id AND r.deleted_at IS NULL
+    JOIN public.cinema c ON c.id = r.cinema_id AND c.deleted_at IS NULL AND c.is_active = TRUE
+    WHERE st.deleted_at IS NULL
+      AND st.status::TEXT NOT IN ('cancelled', 'ended')
+      AND st.start_time > now()
+      AND EXISTS (
+          SELECT 1
+          FROM public.seat s1
+          JOIN public.seat s2 ON s2.room_id = s1.room_id AND s2."row" = s1."row" AND s2.col::INT = s1.col::INT + 1
+          WHERE s1.room_id = st.room_id
+            AND s1.col::INT = 1
+            AND s1.deleted_at IS NULL
+            AND s2.deleted_at IS NULL
+            AND NOT EXISTS (
+                SELECT 1
+                FROM public.booking_detail bd
+                JOIN public.booking b ON b.id = bd.booking_id
+                JOIN public.seat sx ON sx.id = bd.seat_id
+                WHERE b.showtime_id = st.id
+                  AND sx."row" = s1."row"
+                  AND bd.status <> 'cancelled'
+                  AND bd.deleted_at IS NULL
+                  AND b.deleted_at IS NULL
+            )
+      )
+    ORDER BY st.start_time ASC
+    LIMIT 1;
+
+    IF v_st.id IS NULL THEN
+        RAISE EXCEPTION 'Không tìm thấy suất chiếu tương lai còn hàng ghế trống để test sp_insert_booking với p_seat_ids!';
+    END IF;
+
+    SELECT s.id, s."row", (st_type.surcharge)::NUMERIC(12,2) AS surcharge
+    INTO v_s1
+    FROM public.seat s
+    JOIN public.seat_type st_type ON st_type.id = s.seat_type_id
+    WHERE s.room_id = v_st.room_id
+      AND s.deleted_at IS NULL
+      AND s.col::INT = 1
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.booking_detail bd
+          JOIN public.booking b ON b.id = bd.booking_id
+          JOIN public.seat sx ON sx.id = bd.seat_id
+          WHERE b.showtime_id = v_st.id
+            AND sx."row" = s."row"
+            AND bd.status <> 'cancelled'
+            AND bd.deleted_at IS NULL
+            AND b.deleted_at IS NULL
+      )
+    ORDER BY s."row" ASC
+    LIMIT 1;
+
+    SELECT s.id, (st_type.surcharge)::NUMERIC(12,2) AS surcharge
+    INTO v_s2
+    FROM public.seat s
+    JOIN public.seat_type st_type ON st_type.id = s.seat_type_id
+    WHERE s.room_id = v_st.room_id
+      AND s."row" = v_s1."row"
+      AND s.col::INT = 2
+      AND s.deleted_at IS NULL
+    LIMIT 1;
+
+    v_expected_ticket := (v_st.base_price + v_s1.surcharge) + (v_st.base_price + v_s2.surcharge);
+
+    CALL public.sp_insert_booking(
+        p_booking_code   => v_code,
+        p_user_id        => v_user_id,
+        p_showtime_id    => v_st.id,
+        p_promotion_id   => '52111111-1111-4111-8111-111111111101', -- SUMMER2026 (20%)
+        p_seat_ids       => ARRAY[v_s1.id, v_s2.id],
+        p_new_booking_id => v_new_id
+    );
+
+    SET CONSTRAINTS TRG_check_single_seat_gap_detail IMMEDIATE;
+    SET CONSTRAINTS TRG_check_single_seat_gap_detail DEFERRED;
+
+    SELECT ticket_total, final_amount INTO v_actual_ticket, v_actual_final
+    FROM public.booking WHERE id = v_new_id;
+
+    SELECT COUNT(*)::INT INTO v_detail_count
+    FROM public.booking_detail WHERE booking_id = v_new_id AND deleted_at IS NULL;
+
+    IF v_actual_ticket <> v_expected_ticket OR v_detail_count <> 2 THEN
+        RAISE EXCEPTION 'FAIL: Mong đợi ticket_total=% và 2 booking_detail, nhưng nhận ticket_total=% và % dòng!',
+            v_expected_ticket, v_actual_ticket, v_detail_count;
+    END IF;
+
+    CALL public.sp_delete_booking(v_new_id);
+
+    -- Negative 1: Trùng lặp seat_id trong p_seat_ids
+    BEGIN
+        CALL public.sp_insert_booking(
+            p_booking_code   => 'TEST_DUP_SEAT_' || to_char(clock_timestamp(), 'HH24MISSMS'),
+            p_user_id        => v_user_id,
+            p_showtime_id    => v_st.id,
+            p_seat_ids       => ARRAY[v_s1.id, v_s1.id],
+            p_new_booking_id => v_dummy_id
+        );
+        RAISE EXCEPTION 'FAIL: Không chặn được danh sách ghế trùng lặp!';
+    EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM LIKE 'FAIL:%' THEN RAISE; END IF;
+        RAISE NOTICE '>>> ĐẠT (Chặn trùng ghế trong p_seat_ids): %', SQLERRM;
+    END;
+
+    -- Negative 2: Ghế thuộc phòng khác
+    SELECT id INTO v_other_seat_id
+    FROM public.seat
+    WHERE room_id <> v_st.room_id AND deleted_at IS NULL
+    LIMIT 1;
+
+    IF v_other_seat_id IS NOT NULL THEN
+        BEGIN
+            CALL public.sp_insert_booking(
+                p_booking_code   => 'TEST_ROOM_SEAT_' || to_char(clock_timestamp(), 'HH24MISSMS'),
+                p_user_id        => v_user_id,
+                p_showtime_id    => v_st.id,
+                p_seat_ids       => ARRAY[v_other_seat_id],
+                p_new_booking_id => v_dummy_id
+            );
+            RAISE EXCEPTION 'FAIL: Không chặn được ghế sai phòng trong p_seat_ids!';
+        EXCEPTION WHEN OTHERS THEN
+            IF SQLERRM LIKE 'FAIL:%' THEN RAISE; END IF;
+            RAISE NOTICE '>>> ĐẠT (Chặn ghế sai phòng trong p_seat_ids): %', SQLERRM;
+        END;
+    END IF;
+
+    -- Negative 3: Truyền đồng thời p_combo_total > 0 và p_seat_ids
+    BEGIN
+        CALL public.sp_insert_booking(
+            p_booking_code   => 'TEST_COMBO_SEAT_' || to_char(clock_timestamp(), 'HH24MISSMS'),
+            p_user_id        => v_user_id,
+            p_showtime_id    => v_st.id,
+            p_combo_total    => 50000,
+            p_seat_ids       => ARRAY[v_s1.id],
+            p_new_booking_id => v_dummy_id
+        );
+        RAISE EXCEPTION 'FAIL: Không chặn được truyền tay combo_total > 0 cùng p_seat_ids!';
+    EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM LIKE 'FAIL:%' THEN RAISE; END IF;
+        RAISE NOTICE '>>> ĐẠT (Chặn combo_total > 0 cùng p_seat_ids): %', SQLERRM;
+    END;
+
+    -- Negative 4: Chọn ghế để lại đúng 1 ghế lẻ (v_s2 mà bỏ trống v_s1 ở col 1)
+    BEGIN
+        CALL public.sp_insert_booking(
+            p_booking_code   => 'TEST_GAP_SEAT_' || to_char(clock_timestamp(), 'HH24MISSMS'),
+            p_user_id        => v_user_id,
+            p_showtime_id    => v_st.id,
+            p_seat_ids       => ARRAY[v_s2.id],
+            p_new_booking_id => v_dummy_id
+        );
+        SET CONSTRAINTS TRG_check_single_seat_gap_detail IMMEDIATE;
+    SET CONSTRAINTS TRG_check_single_seat_gap_detail DEFERRED;
+        CALL public.sp_delete_booking(v_dummy_id);
+        RAISE EXCEPTION 'FAIL: Không chặn được chọn ghế để trống 1 ghế lẻ qua p_seat_ids!';
+    EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM LIKE 'FAIL:%' THEN RAISE; END IF;
+        RAISE NOTICE '>>> ĐẠT (Chặn để trống 1 ghế lẻ qua p_seat_ids): %', SQLERRM;
+    END;
+
+    RAISE NOTICE '>>> ĐẠT: sp_insert_booking với p_seat_ids tính đúng ticket_total=%, final_amount=%, tạo đủ 2 booking_detail',
+        v_actual_ticket, v_actual_final;
+END $$;
+
 -- Test 1.2: Negative Tests cho sp_insert_booking (tiền âm & chặn dob NULL trên phim >= 13 tuổi)
 DO $$
 DECLARE
@@ -162,7 +350,7 @@ BEGIN
     LIMIT 1;
 
     IF v_user_no_mbr IS NOT NULL THEN
-        CALL public.sp_insert_booking('TEST_NOMBR_' || to_char(clock_timestamp(), 'HH24MISSMS'), v_user_no_mbr, v_st_id, 100000, 0, 0, NULL, 0, NULL, v_bk_id);
+        CALL public.sp_insert_booking('TEST_NOMBR_' || to_char(clock_timestamp(), 'HH24MISSMS'), v_user_no_mbr, v_st_id, 100000, 0, 0, NULL, 0, NULL, NULL, v_bk_id);
         BEGIN
             CALL public.sp_update_booking(p_booking_id => v_bk_id, p_points_used => 50);
             CALL public.sp_delete_booking(v_bk_id);
@@ -330,6 +518,7 @@ BEGIN
 
             -- Ép trigger deferred chạy ngay trong sub-block để kiểm chứng bắt lỗi
             SET CONSTRAINTS TRG_check_single_seat_gap_detail IMMEDIATE;
+    SET CONSTRAINTS TRG_check_single_seat_gap_detail DEFERRED;
             RAISE EXCEPTION 'FAIL: Không chặn được chọn ghế C2 để hở lẻ ghế C1!';
         EXCEPTION WHEN OTHERS THEN
             IF SQLERRM LIKE 'FAIL:%' THEN RAISE; END IF;

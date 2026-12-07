@@ -3,12 +3,15 @@ import { Transform } from 'class-transformer';
 import {
   IsBoolean,
   IsIn,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
   IsUUID,
   Matches,
+  Min,
 } from 'class-validator';
+import { DEFAULT_LIMIT_NUMBER, DEFAULT_PAGE_NUMBER } from '../utils/common/constant';
 
 const toOptionalBoolean = ({ value }: { value: unknown }) => {
   if (value === undefined || value === null || value === '') return undefined;
@@ -67,6 +70,20 @@ export class ListRoomsQueryDto {
     message: 'room_type phải thuộc đúng 3 loại EERD: standard, imax, 4dx',
   })
   room_type?: string;
+
+  @ApiPropertyOptional({ default: DEFAULT_PAGE_NUMBER, description: 'Số trang (bắt đầu từ 1)' })
+  @IsOptional()
+  @Transform(toOptionalNumber)
+  @IsInt({ message: 'offset phải là số nguyên' })
+  @Min(1, { message: 'offset phải lớn hơn hoặc bằng 1' })
+  offset?: number;
+
+  @ApiPropertyOptional({ default: DEFAULT_LIMIT_NUMBER, description: 'Số bản ghi mỗi trang' })
+  @IsOptional()
+  @Transform(toOptionalNumber)
+  @IsInt({ message: 'limit phải là số nguyên' })
+  @Min(1, { message: 'limit phải lớn hơn hoặc bằng 1' })
+  limit?: number;
 }
 
 export class CreateRoomDto {
@@ -111,6 +128,20 @@ export class UpdateRoomDto {
     message: 'room_type phải thuộc đúng 3 loại EERD: standard, imax, 4dx',
   })
   room_type?: string;
+
+  @ApiPropertyOptional({ default: DEFAULT_PAGE_NUMBER, description: 'Số trang (bắt đầu từ 1)' })
+  @IsOptional()
+  @Transform(toOptionalNumber)
+  @IsInt({ message: 'offset phải là số nguyên' })
+  @Min(1, { message: 'offset phải lớn hơn hoặc bằng 1' })
+  offset?: number;
+
+  @ApiPropertyOptional({ default: DEFAULT_LIMIT_NUMBER, description: 'Số bản ghi mỗi trang' })
+  @IsOptional()
+  @Transform(toOptionalNumber)
+  @IsInt({ message: 'limit phải là số nguyên' })
+  @Min(1, { message: 'limit phải lớn hơn hoặc bằng 1' })
+  limit?: number;
 }
 
 export class DeleteModeQueryDto {

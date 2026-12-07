@@ -6,6 +6,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { DEFAULT_LIMIT_NUMBER, DEFAULT_PAGE_NUMBER } from '../utils/common/constant';
+import { PaginationResponse } from '../utils/common/interface';
 import {
   CreateRoomDto,
   CreateSeatDto,
@@ -136,37 +138,56 @@ export class RoomsService {
 
   // ==================== ROOMS (3 LOẠI PHÒNG EERD) ====================
 
-  async listRooms(query: ListRoomsQueryDto) {
+  async listRooms(query: ListRoomsQueryDto): Promise<PaginationResponse<any>> {
     try {
       const cinemaId = query.cinema_id?.trim() || null;
       const roomType = query.room_type?.trim().toLowerCase() || null;
+      const offset = query.offset && query.offset >= 1 ? query.offset : DEFAULT_PAGE_NUMBER;
+      const limit = query.limit && query.limit >= 1 ? query.limit : DEFAULT_LIMIT_NUMBER;
+      const skip = (offset - 1) * limit;
+      const filterParams = [cinemaId, roomType];
 
-      const rows = await this.dataSource.query(
-        `
-        SELECT
-          r.id,
-          r.name,
-          r.room_type::TEXT AS room_type,
-          r.total_seats,
-          r.cinema_id,
-          c.name            AS cinema_name,
-          c.city,
-          r.created_at,
-          r.updated_at
+      const whereClause = `
         FROM public.room r
         INNER JOIN public.cinema c ON c.id = r.cinema_id
         WHERE r.deleted_at IS NULL
           AND c.deleted_at IS NULL
           AND ($1::uuid IS NULL OR r.cinema_id = $1::uuid)
           AND (NULLIF(trim($2::varchar), '') IS NULL OR r.room_type::TEXT = lower(trim($2::varchar)))
-        ORDER BY c.name ASC, r.name ASC
-        `,
-        [cinemaId, roomType],
-      );
+      `;
 
+      const [results, countRows] = await Promise.all([
+        this.dataSource.query(
+          `
+          SELECT
+            r.id,
+            r.name,
+            r.room_type::TEXT AS room_type,
+            r.total_seats,
+            r.cinema_id,
+            c.name            AS cinema_name,
+            c.city,
+            r.created_at,
+            r.updated_at
+          ${whereClause}
+          ORDER BY c.name ASC, r.name ASC
+          LIMIT $3 OFFSET $4
+          `,
+          [...filterParams, limit, skip],
+        ),
+        this.dataSource.query(
+          `SELECT COUNT(*)::int AS total ${whereClause}`,
+          filterParams,
+        ),
+      ]);
+
+      const totalItems = Number(countRows?.[0]?.total ?? 0);
       return {
-        total: rows.length,
-        data: rows,
+        results,
+        offset,
+        limit,
+        totalItems,
+        totalPages: Math.ceil(totalItems / limit),
       };
     } catch (error) {
       this.handlePgError(error);

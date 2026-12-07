@@ -70,8 +70,8 @@ export class ShowtimesController {
   @ApiOperation({
     summary: '[BTL2 Mục 2.3 & 3.2] Danh sách suất chiếu qua sp_search_showtimes (Join, WHERE, ORDER BY) - có tìm kiếm & sắp xếp',
   })
-  search(@Query() query: SearchShowtimeDto): Promise<PaginationResponse<any>> {
-    return this.showtimesService.searchViaProcedure(query);
+  search(@Query() params: SearchShowtimeDto): Promise<PaginationResponse<any>> {
+    return this.showtimesService.searchViaProcedure(params);
   }
 
   @Public()
@@ -99,5 +99,14 @@ export class ShowtimesController {
   })
   revenue(@Param('id', ParseUUIDPipe) id: string, @Query() query: RevenueQueryDto) {
     return this.showtimesService.revenueViaFunction(id, query.include_pending ?? false);
+  }
+
+  @Public()
+  @Get(':id/seats')
+  @ApiOperation({
+    summary: 'Sơ đồ ghế của suất chiếu kèm trạng thái đã đặt / đang giữ chỗ (luồng đặt vé)',
+  })
+  seats(@Param('id', ParseUUIDPipe) id: string) {
+    return this.showtimesService.listSeatsForShowtime(id);
   }
 }

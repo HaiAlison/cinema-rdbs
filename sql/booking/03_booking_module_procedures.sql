@@ -104,7 +104,15 @@ $$;
 --   - Hội viên: kiểm tra thẻ active, số dư cgv_points & ghi point_transaction ('redeem')
 --   - Khuyến mãi: kiểm tra status='active', hiệu lực, usage_limit, per_user_limit,
 --     min_order_value, trần theo PERCENTAGE/FIXED_AMOUNT/FREE_COMBO & tăng used_count
+--   - Chọn ghế trực tiếp (p_seat_ids): nếu truyền danh sách ghế, tự tính ticket_total
+--     theo showtime.base_price + seat_type.surcharge, tạo booking_detail tương ứng
+--     và kích hoạt các trigger chống trùng ghế, quá sức chứa & không hở 1 ghế lẻ
 -- -----------------------------------------------------------------------------
+-- Xóa signature cũ (10 tham số) trước khi tạo bản mới có p_seat_ids để tránh overload mơ hồ
+DROP PROCEDURE IF EXISTS public.sp_insert_booking(
+    VARCHAR, UUID, UUID, NUMERIC, NUMERIC, NUMERIC, UUID, INT, UUID, UUID
+);
+
 CREATE OR REPLACE PROCEDURE public.sp_insert_booking(
     p_booking_code VARCHAR(50),
     p_user_id UUID,
@@ -115,6 +123,7 @@ CREATE OR REPLACE PROCEDURE public.sp_insert_booking(
     p_promotion_id UUID DEFAULT NULL,
     p_points_used INT DEFAULT 0,
     p_invoice_receiver_id UUID DEFAULT NULL,
+    p_seat_ids UUID[] DEFAULT NULL,
     INOUT p_new_booking_id UUID DEFAULT NULL
 )
 LANGUAGE plpgsql
@@ -129,9 +138,20 @@ DECLARE
     v_membership_active BOOLEAN := FALSE;
     v_showtime_status VARCHAR(30);
     v_showtime_start TIMESTAMPTZ;
+    v_showtime_room_id UUID;
+    v_showtime_base_price NUMERIC(12,2);
     v_movie_title VARCHAR(255);
     v_movie_rated VARCHAR(20);
     v_required_age INT := 0;
+    v_has_seats BOOLEAN := FALSE;
+    v_seat_count INT := 0;
+    v_distinct_seat_count INT := 0;
+    v_seat_id UUID;
+    v_seat_info RECORD;
+    v_effective_ticket_total NUMERIC(12,2) := 0;
+    v_ticket_no INT := 0;
+    v_seat_label VARCHAR(50);
+    v_seat_price NUMERIC(12,2);
     v_promo_status public.promotion_status_enum;
     v_promo_start TIMESTAMPTZ;
     v_promo_end TIMESTAMPTZ;
@@ -147,6 +167,8 @@ DECLARE
     v_now TIMESTAMPTZ := now();
     v_receiver_exists BOOLEAN := FALSE;
 BEGIN
+    v_has_seats := (p_seat_ids IS NOT NULL AND COALESCE(array_length(p_seat_ids, 1), 0) > 0);
+
     -- 1. Validate mã đặt vé
     IF p_booking_code IS NULL OR length(trim(p_booking_code)) < 3 THEN
         RAISE EXCEPTION 'Lỗi nhập liệu: Mã đặt vé không được để trống và phải có ít nhất 3 ký tự!';
@@ -177,12 +199,20 @@ BEGIN
     END IF;
 
     -- 3. Validate các khoản tiền & điểm sử dụng
-    IF p_ticket_total IS NULL OR p_ticket_total < 0 THEN
+    IF NOT v_has_seats AND (p_ticket_total IS NULL OR p_ticket_total < 0) THEN
+        RAISE EXCEPTION 'Lỗi số tiền: Tổng tiền vé không được nhỏ hơn 0 (Giá trị nhập: %)!', p_ticket_total;
+    END IF;
+
+    IF v_has_seats AND p_ticket_total IS NOT NULL AND p_ticket_total < 0 THEN
         RAISE EXCEPTION 'Lỗi số tiền: Tổng tiền vé không được nhỏ hơn 0 (Giá trị nhập: %)!', p_ticket_total;
     END IF;
 
     IF COALESCE(p_combo_total, 0) < 0 THEN
         RAISE EXCEPTION 'Lỗi số tiền: Tổng tiền combo bắp nước không được âm (Giá trị nhập: %)!', p_combo_total;
+    END IF;
+
+    IF v_has_seats AND COALESCE(p_combo_total, 0) > 0 THEN
+        RAISE EXCEPTION 'Lỗi nhập liệu: Khi chọn ghế trực tiếp (p_seat_ids), vui lòng để combo_total = 0 và thêm combo sau qua API /bookings/:id/combos để đảm bảo đồng bộ trigger tổng tiền!';
     END IF;
 
     IF COALESCE(p_discount_amount, 0) < 0 THEN
@@ -208,10 +238,11 @@ BEGIN
         RAISE EXCEPTION 'Lỗi nhập liệu: ID suất chiếu (p_showtime_id) không được để trống!';
     END IF;
 
-    SELECT st.status::TEXT, st.start_time,
+    SELECT st.status::TEXT, st.start_time, st.room_id, st.base_price,
            COALESCE(to_jsonb(m)->>'title', to_jsonb(m)->>'name'),
            upper(trim(COALESCE(to_jsonb(m)->>'age_rating', to_jsonb(m)->>'rated', 'P')))
-    INTO v_showtime_status, v_showtime_start, v_movie_title, v_movie_rated
+    INTO v_showtime_status, v_showtime_start, v_showtime_room_id, v_showtime_base_price,
+         v_movie_title, v_movie_rated
     FROM public.showtime st
     JOIN public.movie m ON st.movie_id = m.id
     WHERE st.id = p_showtime_id
@@ -251,7 +282,57 @@ BEGIN
         END IF;
     END IF;
 
-    v_gross_total := p_ticket_total + COALESCE(p_combo_total, 0);
+    -- 5b. Nếu có truyền danh sách ghế p_seat_ids: kiểm tra từng ghế & tự tính ticket_total từ showtime.base_price + seat_type.surcharge
+    IF v_has_seats THEN
+        IF EXISTS (SELECT 1 FROM unnest(p_seat_ids) AS s(id) WHERE s.id IS NULL) THEN
+            RAISE EXCEPTION 'Lỗi nhập liệu: Danh sách ghế (p_seat_ids) không được chứa giá trị NULL!';
+        END IF;
+
+        SELECT COUNT(*), COUNT(DISTINCT s.id)
+        INTO v_seat_count, v_distinct_seat_count
+        FROM unnest(p_seat_ids) AS s(id);
+
+        IF v_seat_count <> v_distinct_seat_count THEN
+            RAISE EXCEPTION 'Lỗi nhập liệu: Danh sách ghế đặt bị trùng lặp mã ghế!';
+        END IF;
+
+        v_effective_ticket_total := 0;
+        FOR v_seat_id IN
+            SELECT s.id
+            FROM unnest(p_seat_ids) WITH ORDINALITY AS s(id, ord)
+            ORDER BY s.ord
+        LOOP
+            SELECT s.room_id, s."row", s.col,
+                   COALESCE(st_type.surcharge, 0) AS surcharge
+            INTO v_seat_info
+            FROM public.seat s
+            JOIN public.room r ON r.id = s.room_id
+            JOIN public.cinema c ON c.id = r.cinema_id
+            JOIN public.seat_type st_type ON st_type.id = s.seat_type_id
+            WHERE s.id = v_seat_id
+              AND s.deleted_at IS NULL
+              AND r.deleted_at IS NULL
+              AND c.deleted_at IS NULL
+              AND c.is_active = TRUE
+              AND st_type.deleted_at IS NULL
+              AND st_type.is_active = TRUE;
+
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'Không tìm thấy: Ghế (seat_id=%) không tồn tại hoặc phòng/rạp/hạng ghế đang ngưng hoạt động!', v_seat_id;
+            END IF;
+
+            IF v_seat_info.room_id <> v_showtime_room_id THEN
+                RAISE EXCEPTION 'SAI PHÒNG CHIẾU: Ghế %-% (room_id=%) không thuộc phòng chiếu của suất chiếu "%" (room_id=%)!',
+                    v_seat_info."row", v_seat_info.col, v_seat_info.room_id, p_showtime_id, v_showtime_room_id;
+            END IF;
+
+            v_effective_ticket_total := v_effective_ticket_total + (v_showtime_base_price + v_seat_info.surcharge)::NUMERIC(12,2);
+        END LOOP;
+    ELSE
+        v_effective_ticket_total := COALESCE(p_ticket_total, 0);
+    END IF;
+
+    v_gross_total := v_effective_ticket_total + COALESCE(p_combo_total, 0);
 
     -- 6. Validate điểm thưởng & trừ điểm sang POINT_TRANSACTION (Module 1 sql/user)
     IF COALESCE(p_points_used, 0) > 0 THEN
@@ -367,7 +448,7 @@ BEGIN
         p_user_id,
         p_showtime_id,
         p_invoice_receiver_id,
-        p_ticket_total,
+        v_effective_ticket_total,
         COALESCE(p_combo_total, 0),
         v_effective_discount,
         v_calculated_final,
@@ -378,7 +459,43 @@ BEGIN
         COALESCE(p_points_used, 0)
     );
 
-    -- Ghi giao dịch đổi điểm vào point_transaction nếu có dùng điểm (kích hoạt trigger Module 1)
+    -- 9. Tạo BOOKING_DETAIL tương ứng nếu có truyền danh sách ghế p_seat_ids
+    --    (Kích hoạt trực tiếp trigger chống trùng ghế, quá sức chứa, không hở 1 ghế lẻ & dẫn xuất)
+    IF v_has_seats THEN
+        v_ticket_no := 0;
+        FOR v_seat_id IN
+            SELECT s.id
+            FROM unnest(p_seat_ids) WITH ORDINALITY AS s(id, ord)
+            ORDER BY s.ord
+        LOOP
+            v_ticket_no := v_ticket_no + 1;
+
+            SELECT s."row", s.col, st_type.code::TEXT AS seat_type,
+                   COALESCE(st_type.surcharge, 0) AS surcharge
+            INTO v_seat_info
+            FROM public.seat s
+            JOIN public.seat_type st_type ON st_type.id = s.seat_type_id
+            WHERE s.id = v_seat_id;
+
+            v_seat_label := v_seat_info."row" || v_seat_info.col;
+            v_seat_price := (v_showtime_base_price + v_seat_info.surcharge)::NUMERIC(12,2);
+
+            INSERT INTO public.booking_detail (
+                booking_id, ticket_no, seat_id, seat_label, seat_type, price, status, qrcode
+            ) VALUES (
+                p_new_booking_id,
+                v_ticket_no,
+                v_seat_id,
+                v_seat_label,
+                v_seat_info.seat_type,
+                v_seat_price,
+                'active'::public.booking_detail_status_enum,
+                'QR-' || trim(p_booking_code) || '-' || v_ticket_no
+            );
+        END LOOP;
+    END IF;
+
+    -- 10. Ghi giao dịch đổi điểm vào point_transaction nếu có dùng điểm (kích hoạt trigger Module 1)
     IF COALESCE(p_points_used, 0) > 0 AND to_regclass('public.point_transaction') IS NOT NULL THEN
         INSERT INTO public.point_transaction (
             id, membership_id, type, points, balance_after, created_at
@@ -387,8 +504,8 @@ BEGIN
         );
     END IF;
 
-    RAISE NOTICE '>>> Thêm mới đơn đặt vé "%" thành công (ID: %, Phải trả: % VNĐ)',
-        trim(p_booking_code), p_new_booking_id, v_calculated_final;
+    RAISE NOTICE '>>> Thêm mới đơn đặt vé "%" thành công (ID: %, Số ghế: %, Phải trả: % VNĐ)',
+        trim(p_booking_code), p_new_booking_id, v_seat_count, v_calculated_final;
 END;
 $$;
 

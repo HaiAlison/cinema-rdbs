@@ -9,6 +9,11 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { BookingEntity } from '../entities/booking.entity';
 import {
+  DEFAULT_LIMIT_NUMBER,
+  DEFAULT_PAGE_NUMBER,
+} from '../utils/common/constant';
+import { PaginationResponse } from '../utils/common/interface';
+import {
   AddBookingComboDto,
   AddBookingSeatDto,
   CreateBookingPaymentDto,
@@ -74,12 +79,26 @@ export class BookingsService {
   // BTL2 MỤC 2.1 & 3.1: GỌI STORED PROCEDURES INSERT / UPDATE / SOFT DELETE
   // ===========================================================================
 
-  async createBookingViaProcedure(
-    dto: CreateBookingProcedureDto,
-  ): Promise<{ message: string; bookingId: string | null }> {
+  async createBookingViaProcedure(dto: CreateBookingProcedureDto): Promise<{
+    message: string;
+    bookingId: string | null;
+    ticketTotal?: number;
+    comboTotal?: number;
+    discountAmount?: number;
+    finalAmount?: number;
+    tickets?: Array<{
+      ticketNo: number;
+      seatId: string;
+      seatLabel: string;
+      seatType: string | null;
+      price: number;
+      qrcode: string;
+    }>;
+  }> {
     try {
+      const seatIds = dto.seat_ids?.length ? dto.seat_ids : null;
       const rows = await this.bookingRepository.query(
-        `CALL public.sp_insert_booking($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL)`,
+        `CALL public.sp_insert_booking($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::UUID[], NULL)`,
         [
           dto.booking_code,
           dto.user_id,
@@ -90,11 +109,72 @@ export class BookingsService {
           dto.promotion_id || null,
           dto.points_used ?? 0,
           dto.invoice_receiver_id || null,
+          seatIds,
         ],
       );
+      const bookingId: string | null = rows?.[0]?.p_new_booking_id ?? null;
+
+      let summary:
+        | {
+            ticket_total: string | number;
+            combo_total: string | number;
+            discount_amount: string | number;
+            final_amount: string | number;
+          }
+        | undefined;
+      let ticketRows: Array<{
+        ticket_no: number;
+        seat_id: string;
+        seat_label: string;
+        seat_type: string | null;
+        price: string | number;
+        qrcode: string;
+      }> = [];
+
+      if (bookingId) {
+        const bookingSummaryRows = await this.bookingRepository.query(
+          `SELECT ticket_total, combo_total, discount_amount, final_amount
+           FROM public.booking
+           WHERE id = $1 AND deleted_at IS NULL`,
+          [bookingId],
+        );
+        summary = bookingSummaryRows?.[0];
+
+        if (seatIds) {
+          ticketRows =
+            (await this.bookingRepository.query(
+              `SELECT ticket_no, seat_id, seat_label, seat_type, price, qrcode
+               FROM public.booking_detail
+               WHERE booking_id = $1 AND deleted_at IS NULL
+               ORDER BY ticket_no ASC`,
+              [bookingId],
+            )) ?? [];
+        }
+      }
+
       return {
         message: `Tạo đơn đặt vé "${dto.booking_code}" thành công qua Stored Procedure`,
-        bookingId: rows?.[0]?.p_new_booking_id ?? null,
+        bookingId,
+        ...(summary
+          ? {
+              ticketTotal: Number(summary.ticket_total),
+              comboTotal: Number(summary.combo_total),
+              discountAmount: Number(summary.discount_amount),
+              finalAmount: Number(summary.final_amount),
+            }
+          : {}),
+        ...(seatIds
+          ? {
+              tickets: ticketRows.map((row) => ({
+                ticketNo: Number(row.ticket_no),
+                seatId: row.seat_id,
+                seatLabel: row.seat_label,
+                seatType: row.seat_type,
+                price: Number(row.price),
+                qrcode: row.qrcode,
+              })),
+            }
+          : {}),
       };
     } catch (error) {
       this.handleDatabaseError('sp_insert_booking', error);
@@ -143,11 +223,30 @@ export class BookingsService {
   // BTL2 MỤC 2.3 & 3.2: GỌI STORED PROCEDURES TRUY VẤN DỮ LIỆU (REFCURSOR)
   // ===========================================================================
 
+  private paginateRows<T>(
+    allRows: T[],
+    query: { offset?: number; limit?: number },
+  ): PaginationResponse<T> {
+    const offset =
+      query.offset && query.offset >= 1 ? query.offset : DEFAULT_PAGE_NUMBER;
+    const limit =
+      query.limit && query.limit >= 1 ? query.limit : DEFAULT_LIMIT_NUMBER;
+    const skip = (offset - 1) * limit;
+    const totalItems = allRows.length;
+    return {
+      results: allRows.slice(skip, skip + limit),
+      offset,
+      limit,
+      totalItems,
+      totalPages: Math.ceil(totalItems / limit),
+    };
+  }
+
   async getBookingListViaProcedure(
     query: QueryBookingListProcedureDto,
-  ): Promise<any[]> {
+  ): Promise<PaginationResponse<any>> {
     try {
-      return await this.bookingRepository.manager.transaction(
+      const rows = await this.bookingRepository.manager.transaction(
         async (manager) => {
           await manager.query(
             `CALL public.sp_get_user_booking_history($1, $2, $3, $4, $5, 'cur_booking_history')`,
@@ -162,6 +261,7 @@ export class BookingsService {
           return await manager.query(`FETCH ALL FROM "cur_booking_history"`);
         },
       );
+      return this.paginateRows(rows, query);
     } catch (error) {
       this.handleDatabaseError('sp_get_user_booking_history', error);
     }
@@ -169,9 +269,9 @@ export class BookingsService {
 
   async getShowtimeRevenueReportViaProcedure(
     query: QueryShowtimeRevenueDto,
-  ): Promise<any[]> {
+  ): Promise<PaginationResponse<any>> {
     try {
-      return await this.bookingRepository.manager.transaction(
+      const rows = await this.bookingRepository.manager.transaction(
         async (manager) => {
           await manager.query(
             `CALL public.sp_report_showtime_revenue($1, $2, $3, $4, 'cur_showtime_revenue')`,
@@ -185,6 +285,7 @@ export class BookingsService {
           return await manager.query(`FETCH ALL FROM "cur_showtime_revenue"`);
         },
       );
+      return this.paginateRows(rows, query);
     } catch (error) {
       this.handleDatabaseError('sp_report_showtime_revenue', error);
     }

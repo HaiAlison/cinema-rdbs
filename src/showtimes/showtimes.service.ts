@@ -18,6 +18,7 @@ import {
   StatByMovieDto,
   UpdateShowtimeProcedureDto,
 } from './dto/showtime-procedure.dto';
+import { cleanObject } from '@/utils/common/handle';
 
 @Injectable()
 export class ShowtimesService {
@@ -130,15 +131,14 @@ export class ShowtimesService {
     const offset = q.offset && q.offset >= 1 ? q.offset : DEFAULT_PAGE_NUMBER;
     const limit = q.limit && q.limit >= 1 ? q.limit : DEFAULT_LIMIT_NUMBER;
     const skip = (offset - 1) * limit;
-    // Ô tìm kiếm để trống ("" hoặc chỉ có khoảng trắng) -> NULL = không lọc theo điều kiện đó
-    const blank = (v?: string | null) => (v === undefined || v === null || v.trim() === '' ? null : v.trim());
+    const dto = cleanObject(q);
     const params = [
-      blank(q.keyword),
-      blank(q.cinema_id),
-      blank(q.room_id),
-      blank(q.from),
-      blank(q.to),
-      blank(q.status),
+      dto.search,
+      dto.cinema_id,
+      dto.room_id,
+      dto.from,
+      dto.to,
+      dto.status,
       q.max_price ?? null,
     ];
     try {
@@ -213,6 +213,76 @@ export class ShowtimesService {
       return { room_id: q.room_id, date: q.date, free_slot: rows[0]?.free_slot ?? null };
     } catch (error) {
       this.fail('fn_find_next_free_slot', error);
+    }
+  }
+
+  // ===========================================================================
+  // LUỒNG ĐẶT VÉ: SƠ ĐỒ GHẾ THEO SUẤT CHIẾU (ghế đã bán / đang giữ chỗ)
+  // Cùng điều kiện với trigger chống trùng ghế: đơn confirmed, hoặc pending còn hạn.
+  // ===========================================================================
+
+  async listSeatsForShowtime(id: string) {
+    try {
+      const [showtime] = await this.showtimeRepository.manager.query(
+        `SELECT st.id AS showtime_id, st.room_id, st.base_price, st.start_time, st.end_time,
+                st.status::TEXT AS status, st.language, st.subtitle_type::TEXT AS subtitle_type,
+                m.id AS movie_id, m.title AS movie_title, m.age_rating, m.poster_url,
+                m.duration_minutes, r.name AS room_name, r.room_type::TEXT AS room_type,
+                c.id AS cinema_id, c.name AS cinema_name
+         FROM public.showtime st
+         JOIN public.movie m ON m.id = st.movie_id
+         JOIN public.room r ON r.id = st.room_id
+         JOIN public.cinema c ON c.id = r.cinema_id
+         WHERE st.id = $1::uuid AND st.deleted_at IS NULL`,
+        [id],
+      );
+      if (!showtime) {
+        throw new NotFoundException(`Suất chiếu "${id}" không tồn tại hoặc đã bị xóa.`);
+      }
+
+      const seats = await this.showtimeRepository.manager.query(
+        `SELECT
+           s.id,
+           s."row",
+           s.col,
+           s."row" || s.col                      AS seat_label,
+           s.seat_type_id,
+           sty.code::TEXT                        AS seat_type_code,
+           sty.name                              AS seat_type_name,
+           sty.surcharge,
+           sty.color,
+           ($2::numeric + sty.surcharge)         AS price,
+           EXISTS (
+             SELECT 1
+             FROM public.booking_detail bd
+             JOIN public.booking b ON b.id = bd.booking_id
+             WHERE b.showtime_id = $1::uuid
+               AND bd.seat_id = s.id
+               AND bd.status <> 'cancelled'
+               AND bd.deleted_at IS NULL
+               AND b.deleted_at IS NULL
+               AND (
+                 b.status = 'confirmed'
+                 OR (b.status = 'pending' AND (b.expire_at IS NULL OR b.expire_at > now()))
+               )
+           )                                     AS is_booked
+         FROM public.seat s
+         JOIN public.seat_type sty ON sty.id = s.seat_type_id
+         WHERE s.room_id = $3::uuid
+           AND s.deleted_at IS NULL
+         ORDER BY s."row" ASC, s.col::int ASC`,
+        [id, showtime.base_price, showtime.room_id],
+      );
+
+      return {
+        showtime,
+        total_seats: seats.length,
+        booked_seats: seats.filter((seat: { is_booked: boolean }) => seat.is_booked).length,
+        seats,
+      };
+    } catch (error) {
+      if (error instanceof NotFoundException) throw error;
+      this.fail('listSeatsForShowtime', error);
     }
   }
 }

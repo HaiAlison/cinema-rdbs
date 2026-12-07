@@ -40,12 +40,12 @@ describe('ShowtimesService.searchViaProcedure', () => {
 
     expect(mockQuery).toHaveBeenCalledTimes(2);
     expect(mockQuery.mock.calls[0][1]).toEqual([
-      null,
-      null,
-      null,
-      null,
-      null,
-      null,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
       null,
       DEFAULT_LIMIT_NUMBER,
       0,
@@ -66,7 +66,7 @@ describe('ShowtimesService.searchViaProcedure', () => {
       .mockResolvedValueOnce([{ total: 23 }]);
 
     const res = await service.searchViaProcedure({
-      keyword: '  CGV ',
+      search: 'CGV',
       sort_by: 'base_price',
       sort_dir: 'DESC',
       offset: 2,
@@ -77,11 +77,11 @@ describe('ShowtimesService.searchViaProcedure', () => {
     expect(mockQuery.mock.calls[0][0]).toContain('LIMIT $8 OFFSET $9');
     expect(mockQuery.mock.calls[0][1]).toEqual([
       'CGV',
-      null,
-      null,
-      null,
-      null,
-      null,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
       null,
       10,
       10,
@@ -112,11 +112,11 @@ describe('ShowtimesService.searchViaProcedure', () => {
   it('chuyển đổi query string offset/limit qua ValidationPipe', async () => {
     const pipe = new ValidationPipe({ transform: true });
     const dto = await pipe.transform(
-      { offset: '3', limit: '15', keyword: '' },
+      { offset: '3', limit: '15', search: '' },
       { type: 'query', metatype: SearchShowtimeDto },
     );
     expect(dto.offset).toBe(3);
     expect(dto.limit).toBe(15);
-    expect(dto.keyword).toBeUndefined();
+    expect(dto.search).toBeUndefined();
   });
 });

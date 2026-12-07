@@ -130,7 +130,7 @@ export class SearchShowtimeDto {
   @EmptyToUndefined()
   @IsOptional()
   @IsString()
-  keyword?: string;
+  search?: string;
 
   @ApiPropertyOptional()
   @EmptyToUndefined()

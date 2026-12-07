@@ -14,6 +14,7 @@ import {
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
+import { PaginationResponse } from '../utils/common/interface';
 import { RoomsService } from './rooms.service';
 import {
   CreateRoomDto,
@@ -58,7 +59,7 @@ export class RoomsController {
 
   @Get()
   @ApiOperation({ summary: 'Lấy danh sách phòng chiếu (lọc theo cinema_id, room_type)' })
-  listRooms(@Query() query: ListRoomsQueryDto) {
+  listRooms(@Query() query: ListRoomsQueryDto): Promise<PaginationResponse<any>> {
     return this.roomsService.listRooms(query);
   }
 

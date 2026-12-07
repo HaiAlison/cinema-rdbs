@@ -23,15 +23,27 @@ describe('BookingsController', () => {
     deleteBookingViaProcedure: jest.fn().mockResolvedValue({
       message: 'Xóa mềm đơn đặt vé thành công',
     }),
-    getBookingListViaProcedure: jest.fn().mockResolvedValue([
-      {
-        id: '55000000-0000-4000-8000-000000000001',
-        booking_code: 'BK2026000001',
-        status: 'confirmed',
-        final_amount: '215200.00',
-      },
-    ]),
-    getShowtimeRevenueReportViaProcedure: jest.fn().mockResolvedValue([]),
+    getBookingListViaProcedure: jest.fn().mockResolvedValue({
+      results: [
+        {
+          id: '55000000-0000-4000-8000-000000000001',
+          booking_code: 'BK2026000001',
+          status: 'confirmed',
+          final_amount: '215200.00',
+        },
+      ],
+      offset: 1,
+      limit: 25,
+      totalItems: 1,
+      totalPages: 1,
+    }),
+    getShowtimeRevenueReportViaProcedure: jest.fn().mockResolvedValue({
+      results: [],
+      offset: 1,
+      limit: 25,
+      totalItems: 0,
+      totalPages: 0,
+    }),
     addSeatToBooking: jest.fn().mockResolvedValue({
       message: 'Đã thêm ghế C-1',
       ticketNo: 1,
@@ -89,7 +101,7 @@ describe('BookingsController', () => {
       booking_code: 'BK2026000099',
       user_id: '11111111-1111-1111-1111-111111111101',
       showtime_id: 'a0000000-0000-0000-0000-000000000001',
-      ticket_total: 180000,
+      seat_ids: ['34000001-1111-4111-8111-000000001001'],
     };
     const res = await controller.createViaProcedure(dto);
     expect(res.bookingId).toBe('55000000-0000-4000-8000-000000000001');
@@ -122,7 +134,8 @@ describe('BookingsController', () => {
   it('should call getBookingListViaProcedure', async () => {
     const query = { status: 'confirmed', search: 'BK2026' };
     const res = await controller.getBookingListViaProcedure(query);
-    expect(res).toHaveLength(1);
+    expect(res.results).toHaveLength(1);
+    expect(res.totalItems).toBe(1);
     expect(service.getBookingListViaProcedure).toHaveBeenCalledWith(query);
   });
 
@@ -163,7 +176,9 @@ describe('BookingsController', () => {
 
   it('should call getShowtimeRevenueReportViaProcedure', async () => {
     const query = { min_revenue: 0 };
-    await controller.getShowtimeRevenueViaProcedure(query);
+    const res = await controller.getShowtimeRevenueViaProcedure(query);
+    expect(res.results).toEqual([]);
+    expect(res.totalItems).toBe(0);
     expect(service.getShowtimeRevenueReportViaProcedure).toHaveBeenCalledWith(
       query,
     );

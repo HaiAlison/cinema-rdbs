@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayNotEmpty,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -15,6 +16,10 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import {
+  DEFAULT_LIMIT_NUMBER,
+  DEFAULT_PAGE_NUMBER,
+} from '../../utils/common/constant';
 
 const emptyToUndefined = ({ value }: { value: unknown }) =>
   value === '' || value === null ? undefined : value;
@@ -33,7 +38,26 @@ export class CreateBookingProcedureDto {
   @IsUUID()
   showtime_id: string;
 
-  @ApiPropertyOptional({ example: 0, default: 0 })
+  @ApiPropertyOptional({
+    example: ['34000001-1111-4111-8111-000000001001'],
+    type: [String],
+    description:
+      'Danh sách seat_id cần đặt ngay khi tạo đơn; nếu truyền sẽ tự tính ticket_total từ showtime.base_price + seat_type.surcharge và tạo booking_detail',
+  })
+  @Transform(emptyToUndefined)
+  @IsOptional()
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayUnique()
+  @IsUUID('all', { each: true })
+  seat_ids?: string[];
+
+  @ApiPropertyOptional({
+    example: 0,
+    default: 0,
+    description:
+      'Tổng tiền vé nhập tay (chỉ dùng khi không truyền seat_ids; nếu có seat_ids thì DB tự tính từ suất chiếu & hạng ghế)',
+  })
   @Transform(emptyToUndefined)
   @IsOptional()
   @Type(() => Number)
@@ -176,6 +200,28 @@ export class QueryBookingListProcedureDto {
   @IsOptional()
   @IsIn(['ASC', 'DESC', 'asc', 'desc'])
   sort_dir?: string;
+
+  @ApiPropertyOptional({
+    default: DEFAULT_PAGE_NUMBER,
+    description: 'Số trang (bắt đầu từ 1)',
+  })
+  @Transform(emptyToUndefined)
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'offset phải là số nguyên' })
+  @Min(1, { message: 'offset phải lớn hơn hoặc bằng 1' })
+  offset?: number;
+
+  @ApiPropertyOptional({
+    default: DEFAULT_LIMIT_NUMBER,
+    description: 'Số bản ghi mỗi trang',
+  })
+  @Transform(emptyToUndefined)
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'limit phải là số nguyên' })
+  @Min(1, { message: 'limit phải lớn hơn hoặc bằng 1' })
+  limit?: number;
 }
 
 export class QueryShowtimeRevenueDto {
@@ -204,6 +250,28 @@ export class QueryShowtimeRevenueDto {
   @IsOptional()
   @IsString()
   movie_name?: string;
+
+  @ApiPropertyOptional({
+    default: DEFAULT_PAGE_NUMBER,
+    description: 'Số trang (bắt đầu từ 1)',
+  })
+  @Transform(emptyToUndefined)
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'offset phải là số nguyên' })
+  @Min(1, { message: 'offset phải lớn hơn hoặc bằng 1' })
+  offset?: number;
+
+  @ApiPropertyOptional({
+    default: DEFAULT_LIMIT_NUMBER,
+    description: 'Số bản ghi mỗi trang',
+  })
+  @Transform(emptyToUndefined)
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'limit phải là số nguyên' })
+  @Min(1, { message: 'limit phải lớn hơn hoặc bằng 1' })
+  limit?: number;
 }
 
 export class AuditPromotionQueryDto {

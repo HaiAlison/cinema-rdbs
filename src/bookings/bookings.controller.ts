@@ -17,6 +17,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Public } from '../auth/decorators/public.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
+import { PaginationResponse } from '../utils/common/interface';
 import { BookingsService } from './bookings.service';
 import {
   AddBookingComboDto,
@@ -43,20 +44,20 @@ export class BookingsController {
   // ===========================================================================
 
   @Public()
-  @Post('procedure/create')
+  @Post('create')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary:
       '[BTL2 Mục 2.1 & 3.1] Tạo đơn đặt vé qua Stored Procedure sp_insert_booking',
     description:
-      'Kiểm tra mã đơn, user, độ tuổi xem phim, suất chiếu, số dư điểm, khuyến mãi và tự tính final_amount.',
+      'Kiểm tra mã đơn, user, độ tuổi xem phim, suất chiếu, số dư điểm, khuyến mãi; nếu truyền seat_ids sẽ tự lấy giá từ showtime + seat_type, tạo booking_detail và tính ticket_total/final_amount.',
   })
   async createViaProcedure(@Body() dto: CreateBookingProcedureDto) {
     return this.bookingsService.createBookingViaProcedure(dto);
   }
 
   @Public()
-  @Patch('procedure/:id')
+  @Patch(':id')
   @ApiOperation({
     summary:
       '[BTL2 Mục 2.1 & 3.1] Cập nhật đơn đặt vé qua Stored Procedure sp_update_booking',
@@ -71,7 +72,7 @@ export class BookingsController {
   }
 
   @Public()
-  @Delete('procedure/:id')
+  @Delete(':id')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
@@ -88,14 +89,14 @@ export class BookingsController {
   // ===========================================================================
 
   @Public()
-  @Get('procedure/list')
+  @Get()
   @ApiOperation({
     summary:
       '[BTL2 Mục 2.3 & 3.2] Lấy danh sách đơn đặt vé (REFCURSOR, tìm kiếm, lọc, sắp xếp)',
   })
   async getBookingListViaProcedure(
     @Query() query: QueryBookingListProcedureDto,
-  ) {
+  ): Promise<PaginationResponse<any>> {
     return this.bookingsService.getBookingListViaProcedure(query);
   }
 
@@ -105,7 +106,7 @@ export class BookingsController {
   // ===========================================================================
 
   @Public()
-  @Post('procedure/:id/seats')
+  @Post(':id/seats')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary: '[Trigger 2.2.1 & 2.2.2] Thêm ghế (seat_id) vào đơn đặt vé',
@@ -118,7 +119,7 @@ export class BookingsController {
   }
 
   @Public()
-  @Post('procedure/:id/seats/batch')
+  @Post(':id/seats/batch')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary: '[Trigger 2.2.1] Thêm nhiều ghế trong cùng một giao dịch',
@@ -131,7 +132,7 @@ export class BookingsController {
   }
 
   @Public()
-  @Delete('procedure/:id/seats/:ticketNo')
+  @Delete(':id/seats/:ticketNo')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
@@ -145,7 +146,7 @@ export class BookingsController {
   }
 
   @Public()
-  @Post('procedure/:id/combos')
+  @Post(':id/combos')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary:
@@ -159,7 +160,7 @@ export class BookingsController {
   }
 
   @Public()
-  @Delete('procedure/:id/combos/:comboId')
+  @Delete(':id/combos/:comboId')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
@@ -173,7 +174,7 @@ export class BookingsController {
   }
 
   @Public()
-  @Post('procedure/:id/payments')
+  @Post(':id/payments')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary:
@@ -191,14 +192,14 @@ export class BookingsController {
   // ===========================================================================
 
   @Public()
-  @Get('procedure/showtime-revenue')
+  @Get('showtime-revenue')
   @ApiOperation({
     summary:
       '[BTL2 Mục 2.3 & 3.3] Báo cáo doanh thu theo suất chiếu (Aggregate + LEFT JOIN + GROUP BY + HAVING + ORDER BY)',
   })
   async getShowtimeRevenueViaProcedure(
     @Query() query: QueryShowtimeRevenueDto,
-  ) {
+  ): Promise<PaginationResponse<any>> {
     return this.bookingsService.getShowtimeRevenueReportViaProcedure(query);
   }
 
