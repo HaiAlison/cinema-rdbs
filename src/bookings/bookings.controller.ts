@@ -108,8 +108,7 @@ export class BookingsController {
   @Post('procedure/:id/seats')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
-    summary:
-      '[Trigger 2.2.1 & 2.2.2] Thêm ghế (cinema_id, room_no, row, col) vào đơn đặt vé',
+    summary: '[Trigger 2.2.1 & 2.2.2] Thêm ghế (seat_id) vào đơn đặt vé',
   })
   async addSeatToBooking(
     @Param('id', ParseUUIDPipe) id: string,

@@ -13,6 +13,7 @@ import { UsersModule } from './users/users.module';
 import { MoviesModule } from './movies/movies.module';
 import { ShowtimesModule } from './showtimes/showtimes.module';
 import { BookingsModule } from './bookings/bookings.module';
+import { DbInitModule } from './db-init/db-init.module';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { BookingsModule } from './bookings/bookings.module';
     MoviesModule,
     ShowtimesModule,
     BookingsModule,
+    DbInitModule,
   ],
   controllers: [AppController],
   providers: [AppService],

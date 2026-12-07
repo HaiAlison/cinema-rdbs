@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Public } from '../auth/decorators/public.decorator';
+import { PaginationResponse } from '../utils/common/interface';
 import { ShowtimesService } from './showtimes.service';
 import {
   CreateShowtimeProcedureDto,
@@ -65,11 +66,11 @@ export class ShowtimesController {
   // ===========================================================================
 
   @Public()
-  @Get('procedure/search')
+  @Get()
   @ApiOperation({
     summary: '[BTL2 Mục 2.3 & 3.2] Danh sách suất chiếu qua sp_search_showtimes (Join, WHERE, ORDER BY) - có tìm kiếm & sắp xếp',
   })
-  search(@Query() query: SearchShowtimeDto) {
+  search(@Query() query: SearchShowtimeDto): Promise<PaginationResponse<any>> {
     return this.showtimesService.searchViaProcedure(query);
   }
 

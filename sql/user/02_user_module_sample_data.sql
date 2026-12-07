@@ -8,6 +8,9 @@
 -- 1. Insert dữ liệu mẫu cho USERS (khách hàng, nhân viên và quản trị viên với thông tin thực tế)
 INSERT INTO "users" ("id", "code", "name", "email", "phone", "dob", "province", "password", "salt", "role", "is_active")
 VALUES
+    -- Tài khoản mặc định chuyển từ UsersService. (password lần lượt: Admin123, admin123)
+    ('e1abd85a-2f0b-496a-9b11-06978a5c8689', 'ADMIN', 'Nguyen Van Admin', 'admin@cgv.com', '0123456789', '1990-01-01', 'Hà Nội', '$2b$10$5oexF6y93SiYe6qvOjxNaOWR0hmKNvWDh86h.MhS8wD3jINvCs9fy', '$2b$10$5oexF6y93SiYe6qvOjxNaO', 'admin', true),
+    ('9f30ce63-5c46-4ab5-8fba-9411bf6e30a5', 'STAFF-01', 'Giang Do', 'giang.do@tmc.com.vn', '0123456789', '1995-01-01', 'Hà Nội', '$2b$10$y1R.SiY8WQ0jINhYKyyaL.G1MXyc99TA6OSmwTHPjmf2lYVQAo6by', '$2b$10$y1R.SiY8WQ0jINhYKyyaL.', 'staff', true),
     ('d3898472-1438-4ab2-abb4-3e18d2e50c43', 'USR001', 'Nguyễn Văn An', 'nguyenvanan@gmail.com', '0912345678', '1995-05-15', 'Hồ Chí Minh', 'hash_pw_1', 'salt1', 'customer', true),
     ('5659de6b-2141-456f-b04d-cf99b7195927', 'USR002', 'Trần Thị Bình', 'tranbinh98@yahoo.com', '0987654321', '1998-10-20', 'Hà Nội', 'hash_pw_2', 'salt2', 'customer', true),
     ('e77285e8-dc07-4667-a3d8-2b832e7b757d', 'USR003', 'Lê Hoàng Cường', 'cuong.le@outlook.com', '0903112233', '2001-02-08', 'Đà Nẵng', 'hash_pw_3', 'salt3', 'customer', true),
@@ -15,7 +18,7 @@ VALUES
     ('696845eb-cd86-4a5b-95f0-ecb63ec39e79', 'USR005', 'Võ Thảo Hạnh', 'thaohanh_vo@gmail.com', '0945998877', '2004-07-25', 'Cần Thơ', 'hash_pw_5', 'salt5', 'customer', true),
     ('e7f56bc8-e704-4097-ba21-03be509ac5b8', 'USR006', 'Hoàng Gia Khánh', 'khanh.hoang@cgv.vn', '0918223344', '1996-04-12', 'Hồ Chí Minh', 'hash_pw_6', 'salt6', 'staff', true),
     ('27a5534c-9bdd-4787-9bfa-d8bf0f4657d8', 'USR007', 'Trương Quốc Tuấn', 'admin.tuan@cgv.vn', '0909888999', '1990-01-18', 'Hồ Chí Minh', 'hash_pw_7', 'salt7', 'admin', true)
-ON CONFLICT ("id") DO NOTHING;
+ON CONFLICT DO NOTHING;
 
 -- 2. Insert dữ liệu mẫu cho MEMBERSHIP (5 thẻ hội viên tương ứng)
 INSERT INTO "membership" ("id", "user_id", "member_code", "tier", "cgv_points", "total_points_earned", "tier_expiry_date", "is_active")

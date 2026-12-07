@@ -213,7 +213,9 @@ export class BookingsService {
           [bookingId],
         );
         if (!booking) {
-          throw new NotFoundException(`Không tìm thấy suất chiếu của đơn đặt vé ${bookingId}`);
+          throw new NotFoundException(
+            `Không tìm thấy suất chiếu của đơn đặt vé ${bookingId}`,
+          );
         }
 
         const [{ next_no: nextTicketNo }] = await manager.query(
@@ -225,27 +227,38 @@ export class BookingsService {
         const addedSeats = [];
 
         for (const [index, seat] of seats.entries()) {
-          const row = seat.row.trim().toUpperCase();
-          const [seatType] = await manager.query(
-            `SELECT t.surcharge
+          const [seatInfo] = await manager.query(
+            `SELECT s."row", s.col, st_type.code::TEXT AS seat_type, st_type.surcharge
              FROM public.seat s
-             JOIN public.type t ON t.id = s.type_id
-             WHERE s.cinema_id = $1 AND s.room_no = $2 AND s."row" = $3
-               AND s.col = $4 AND s.deleted_at IS NULL`,
-            [seat.cinema_id, seat.room_no, row, seat.col],
+             JOIN public.seat_type st_type ON st_type.id = s.seat_type_id
+             WHERE s.id = $1 AND s.deleted_at IS NULL`,
+            [seat.seat_id],
           );
-          const price = Number(booking.base_price) + Number(seatType?.surcharge ?? 0);
+          const seatLabel = seatInfo
+            ? `${seatInfo.row}${seatInfo.col}`
+            : seat.seat_id;
+          const seatType = seatInfo?.seat_type ?? null;
+          const price =
+            Number(booking.base_price) + Number(seatInfo?.surcharge ?? 0);
           const ticketNo = Number(nextTicketNo) + index;
           const qrcode = `QR-${booking.booking_code}-${ticketNo}`;
 
           await manager.query(
             `INSERT INTO public.booking_detail (
-               booking_id, ticket_no, price, status, qrcode, cinema_id, room_no, "row", col
-             ) VALUES ($1, $2, $3, 'active', $4, $5, $6, $7, $8)`,
-            [bookingId, ticketNo, price, qrcode, seat.cinema_id, seat.room_no, row, seat.col],
+               booking_id, ticket_no, seat_id, seat_label, seat_type, price, status, qrcode
+             ) VALUES ($1, $2, $3, $4, $5, $6, 'active', $7)`,
+            [
+              bookingId,
+              ticketNo,
+              seat.seat_id,
+              seatLabel,
+              seatType,
+              price,
+              qrcode,
+            ],
           );
           addedSeats.push({
-            message: `Đã thêm ghế ${row}-${seat.col} (vé #${ticketNo}) và Trigger đã tính lại tổng tiền đơn`,
+            message: `Đã thêm ghế ${seatLabel} (vé #${ticketNo}) và Trigger đã tính lại tổng tiền đơn`,
             ticketNo,
             price,
           });
@@ -254,7 +267,10 @@ export class BookingsService {
         return addedSeats;
       });
     } catch (error) {
-      if (error instanceof NotFoundException || error instanceof BadRequestException) {
+      if (
+        error instanceof NotFoundException ||
+        error instanceof BadRequestException
+      ) {
         throw error;
       }
       this.handleDatabaseError('addSeatsToBooking', error);
@@ -295,20 +311,33 @@ export class BookingsService {
           `UPDATE public.booking_detail
            SET status = 'cancelled', deleted_at = now(), updated_at = now()
            WHERE booking_id = $1 AND ticket_no = $2 AND deleted_at IS NULL
-           RETURNING "row", col`,
+           RETURNING seat_id, seat_label`,
           [bookingId, ticketNo],
         );
-        const [seat] = rows;
-        if (!seat) {
-          throw new NotFoundException(`Không tìm thấy vé #${ticketNo} trong đơn ${bookingId}`);
+        const [ticket] = rows;
+        if (!ticket) {
+          throw new NotFoundException(
+            `Không tìm thấy vé #${ticketNo} trong đơn ${bookingId}`,
+          );
         }
 
+        const [seatInfo] = await manager.query(
+          `SELECT "row", col FROM public.seat WHERE id = $1`,
+          [ticket.seat_id],
+        );
+        const label = seatInfo
+          ? `${seatInfo.row}-${seatInfo.col}`
+          : ticket.seat_label || ticket.seat_id;
+
         return {
-          message: `Đã xóa mềm vé #${ticketNo} (ghế ${seat.row}-${seat.col}) và Trigger đã tính lại tổng tiền đơn`,
+          message: `Đã xóa mềm vé #${ticketNo} (ghế ${label}) và Trigger đã tính lại tổng tiền đơn`,
         };
       });
     } catch (error) {
-      if (error instanceof NotFoundException || error instanceof BadRequestException) {
+      if (
+        error instanceof NotFoundException ||
+        error instanceof BadRequestException
+      ) {
         throw error;
       }
       this.handleDatabaseError('removeSeatFromBooking', error);
@@ -331,7 +360,9 @@ export class BookingsService {
           throw new NotFoundException(`Không tìm thấy combo ${dto.combo_id}`);
         }
         if (combo.status !== 'active') {
-          throw new BadRequestException(`Combo "${combo.name}" hiện đang tạm ngưng bán!`);
+          throw new BadRequestException(
+            `Combo "${combo.name}" hiện đang tạm ngưng bán!`,
+          );
         }
 
         const unitPrice = Number(combo.unit_price);
@@ -352,7 +383,13 @@ export class BookingsService {
                            END) * EXCLUDED.unit_price,
                deleted_at = NULL,
                updated_at = now()`,
-          [bookingId, dto.combo_id, dto.quantity, unitPrice, dto.quantity * unitPrice],
+          [
+            bookingId,
+            dto.combo_id,
+            dto.quantity,
+            unitPrice,
+            dto.quantity * unitPrice,
+          ],
         );
 
         return {
@@ -360,7 +397,10 @@ export class BookingsService {
         };
       });
     } catch (error) {
-      if (error instanceof NotFoundException || error instanceof BadRequestException) {
+      if (
+        error instanceof NotFoundException ||
+        error instanceof BadRequestException
+      ) {
         throw error;
       }
       this.handleDatabaseError('addComboToBooking', error);
@@ -384,11 +424,15 @@ export class BookingsService {
         }
 
         return {
-          message: 'Đã xóa mềm combo khỏi đơn và Trigger đã tính lại tổng tiền đơn',
+          message:
+            'Đã xóa mềm combo khỏi đơn và Trigger đã tính lại tổng tiền đơn',
         };
       });
     } catch (error) {
-      if (error instanceof NotFoundException || error instanceof BadRequestException) {
+      if (
+        error instanceof NotFoundException ||
+        error instanceof BadRequestException
+      ) {
         throw error;
       }
       this.handleDatabaseError('removeComboFromBooking', error);
@@ -407,7 +451,9 @@ export class BookingsService {
             [bookingId],
           );
           if (!rows.length) {
-            throw new NotFoundException(`Không tìm thấy đơn đặt vé ${bookingId}`);
+            throw new NotFoundException(
+              `Không tìm thấy đơn đặt vé ${bookingId}`,
+            );
           }
           const booking = rows[0];
           if (booking.status !== 'pending') {
@@ -428,16 +474,14 @@ export class BookingsService {
           const paymentId: string = paymentRows[0].id;
 
           if (dto.method === 'cash') {
-            const receiptNo =
-              dto.receipt_no || `POS-${Date.now()}`;
+            const receiptNo = dto.receipt_no || `POS-${Date.now()}`;
             await manager.query(
               `INSERT INTO public.offline_payment (payment_id, receipt_no) VALUES ($1, $2)`,
               [paymentId, receiptNo],
             );
           } else {
             const provider = dto.provider || dto.method.toUpperCase();
-            const txnId =
-              dto.transaction_id || `${provider}_${Date.now()}`;
+            const txnId = dto.transaction_id || `${provider}_${Date.now()}`;
             await manager.query(
               `INSERT INTO public.online_payment (payment_id, provider, transaction_id, gateway_response)
                VALUES ($1, $2, $3, $4)`,

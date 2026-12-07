@@ -33,24 +33,37 @@ DECLARE
     v_bk_cfg   INT[][] := ARRAY[[1,2,1],[2,3,1],[3,1,0]];  -- {showtime thứ, số ghế, 1=confirmed/0=pending}
     i          INT;
 BEGIN
-    SELECT array_agg(id ORDER BY name) INTO v_movies
-    FROM (SELECT id, name FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 5) t;
-    SELECT array_agg(id ORDER BY cinema_id, name) INTO v_rooms
-    FROM (SELECT id, cinema_id, name FROM room WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 4) t;
+    SELECT array_agg(id ORDER BY id) INTO v_movies
+    FROM (
+        SELECT id
+        FROM movie
+        WHERE deleted_at IS NULL
+          AND status = 'now_showing'
+          AND release_date <= DATE '2026-12-01'
+        ORDER BY id
+        LIMIT 5
+    ) t;
+    SELECT array_agg(id ORDER BY id) INTO v_rooms
+    FROM (SELECT id FROM room WHERE deleted_at IS NULL ORDER BY id LIMIT 4) t;
 
     IF v_movies IS NULL OR v_rooms IS NULL THEN
-        RAISE EXCEPTION 'Chưa có dữ liệu movie/room. Hãy chạy migration + seed (npm run seed) trước file này.';
+        RAISE EXCEPTION 'Chưa có dữ liệu movie/room. Hãy chạy sample data của Module Movie và Cinema/Room/Seat trước file này.';
     END IF;
     v_nm := array_length(v_movies, 1);
     v_nr := array_length(v_rooms, 1);
 
-    -- 10 suất chiếu từ 01/12/2026: mỗi ngày 2 suất (10:00 và 15:00), xoay vòng phim & phòng
+    -- 10 suất chiếu: 6 suất đầu từ 01/12/2026..03/12/2026, 4 suất sau ở tương lai (từ CURRENT_DATE + 2)
     FOR k IN 1..10 LOOP
         v_movie := v_movies[1 + (k - 1) % v_nm];
         v_room  := v_rooms[1 + (k - 1) % v_nr];
-        SELECT LEAST(duration, 285) INTO v_dur FROM movie WHERE id = v_movie;
-        v_start := (DATE '2026-12-01' + ((k - 1) / 2) + TIME '10:00' + ((k - 1) % 2) * INTERVAL '5 hours')
-                   AT TIME ZONE 'Asia/Ho_Chi_Minh';
+        SELECT LEAST(duration_minutes, 285) INTO v_dur FROM movie WHERE id = v_movie;
+        v_start := (
+            CASE
+                WHEN k <= 6 THEN DATE '2026-12-01' + ((k - 1) / 2)
+                ELSE (CURRENT_DATE + 2 + ((k - 7) / 2))
+            END
+            + TIME '10:00' + ((k - 1) % 2) * INTERVAL '5 hours'
+        ) AT TIME ZONE 'Asia/Ho_Chi_Minh';
         IF k % 3 = 0 THEN v_lang := 'en'; v_sub := 'subtitled';
         ELSIF k % 3 = 1 THEN v_lang := 'vi'; v_sub := NULL;
         ELSE v_lang := 'ko'; v_sub := 'subtitled';
@@ -89,12 +102,13 @@ BEGIN
                 SELECT s.id, s."row" || s."col" AS label, st.code::TEXT AS seat_type
                 FROM seat s JOIN seat_type st ON st.id = s.seat_type_id
                 WHERE s.room_id = v_room AND s.deleted_at IS NULL
-                ORDER BY s."row", s."col" LIMIT v_bk_cfg[i][2]
+                ORDER BY s."row", s."col"::INT LIMIT v_bk_cfg[i][2]
             LOOP
                 n := n + 1;
-                INSERT INTO booking_detail (id, booking_id, seat_id, seat_label, seat_type, price, status)
+                INSERT INTO booking_detail (id, booking_id, ticket_no, seat_id, seat_label, seat_type, price, status, qrcode)
                 VALUES (('d0000000-0000-0000-0000-' || lpad((i * 10 + n)::TEXT, 12, '0'))::UUID,
-                        v_bk_id, v_seat.id, v_seat.label, v_seat.seat_type, v_price, 'active')
+                        v_bk_id, n, v_seat.id, v_seat.label, v_seat.seat_type, v_price, 'active',
+                        'QR-BK-ST-' || lpad(i::TEXT, 4, '0') || '-' || n)
                 ON CONFLICT (id) DO NOTHING;
             END LOOP;
         END LOOP;
@@ -113,6 +127,6 @@ SET "available_seats" = GREATEST(
         0);
 
 -- Kiểm tra nhanh
-SELECT s.id, m.name AS movie, r.name AS room, s.start_time, s.status, s.base_price, s.available_seats
+SELECT s.id, m.title AS movie, r.name AS room, s.start_time, s.status, s.base_price, s.available_seats
 FROM showtime s JOIN movie m ON m.id = s.movie_id JOIN room r ON r.id = s.room_id
 WHERE s.id::TEXT LIKE 'a0000000%' ORDER BY s.start_time;

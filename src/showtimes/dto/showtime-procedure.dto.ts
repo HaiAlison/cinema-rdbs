@@ -14,6 +14,7 @@ import {
   Min,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
+import { DEFAULT_LIMIT_NUMBER, DEFAULT_PAGE_NUMBER } from '../../utils/common/constant';
 
 const SUBTITLE_TYPES = ['subtitled', 'dubbed', 'original'];
 const SHOWTIME_STATUSES = ['upcoming', 'open', 'full', 'ended', 'cancelled'];
@@ -179,6 +180,22 @@ export class SearchShowtimeDto {
   @IsOptional()
   @IsIn(['ASC', 'DESC'])
   sort_dir?: 'ASC' | 'DESC';
+
+  @ApiPropertyOptional({ default: DEFAULT_PAGE_NUMBER, description: 'Số trang (bắt đầu từ 1)' })
+  @EmptyToUndefined()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'offset phải là số nguyên' })
+  @Min(1, { message: 'offset phải lớn hơn hoặc bằng 1' })
+  offset?: number;
+
+  @ApiPropertyOptional({ default: DEFAULT_LIMIT_NUMBER, description: 'Số bản ghi mỗi trang' })
+  @EmptyToUndefined()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'limit phải là số nguyên' })
+  @Min(1, { message: 'limit phải lớn hơn hoặc bằng 1' })
+  limit?: number;
 }
 
 export class StatByMovieDto {

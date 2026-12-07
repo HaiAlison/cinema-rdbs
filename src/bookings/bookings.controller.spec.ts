@@ -128,10 +128,7 @@ describe('BookingsController', () => {
 
   it('should call addSeatToBooking and removeSeatFromBooking', async () => {
     const seatDto = {
-      cinema_id: '11111111-1111-4111-a111-111111111101',
-      room_no: 1,
-      row: 'C',
-      col: 1,
+      seat_id: '33333333-3333-4333-8333-333333333301',
     };
     const addRes = await controller.addSeatToBooking(
       '55000000-0000-4000-8000-000000000008',
@@ -149,10 +146,10 @@ describe('BookingsController', () => {
   });
 
   it('should call addComboToBooking, removeComboFromBooking and createPaymentForBooking', async () => {
-    await controller.addComboToBooking(
-      '55000000-0000-4000-8000-000000000008',
-      { combo_id: '51111111-1111-4111-8111-111111111101', quantity: 1 },
-    );
+    await controller.addComboToBooking('55000000-0000-4000-8000-000000000008', {
+      combo_id: '51111111-1111-4111-8111-111111111101',
+      quantity: 1,
+    });
     await controller.removeComboFromBooking(
       '55000000-0000-4000-8000-000000000008',
       '51111111-1111-4111-8111-111111111101',

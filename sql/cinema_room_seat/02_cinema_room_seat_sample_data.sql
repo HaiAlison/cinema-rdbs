@@ -23,9 +23,10 @@ ALTER TABLE public.room VALIDATE CONSTRAINT chk_room_type_eerd;
 
 
 INSERT INTO public.seat_type (
-    name, code, surcharge, color, description, is_active
+    id, name, code, surcharge, color, description, is_active
 ) VALUES
 (
+    '31111111-1111-4111-8111-111111111101'::UUID,
     'Ghế thường',
     'standard'::public.seat_type_code_enum,
     0.00,
@@ -34,6 +35,7 @@ INSERT INTO public.seat_type (
     true
 ),
 (
+    '31111111-1111-4111-8111-111111111102'::UUID,
     'Ghế VIP',
     'vip'::public.seat_type_code_enum,
     20000.00,
@@ -42,6 +44,7 @@ INSERT INTO public.seat_type (
     true
 ),
 (
+    '31111111-1111-4111-8111-111111111103'::UUID,
     'Ghế VIP Gold',
     'vip'::public.seat_type_code_enum,
     35000.00,
@@ -50,6 +53,7 @@ INSERT INTO public.seat_type (
     true
 ),
 (
+    '31111111-1111-4111-8111-111111111104'::UUID,
     'Ghế đôi Sweetbox',
     'sweetbox'::public.seat_type_code_enum,
     45000.00,
@@ -58,6 +62,7 @@ INSERT INTO public.seat_type (
     true
 ),
 (
+    '31111111-1111-4111-8111-111111111105'::UUID,
     'Ghế Deluxe',
     'deluxe'::public.seat_type_code_enum,
     60000.00,
@@ -77,10 +82,11 @@ ON CONFLICT (lower(trim(name))) WHERE deleted_at IS NULL DO UPDATE SET
 -- 2. NẠP DỮ LIỆU BẢNG CINEMA (7 CỤM RẠP TP.HCM >= 5 DÒNG)
 
 INSERT INTO public.cinema (
-    name, phone, address, ward, city, fax, hotline,
+    id, name, phone, address, ward, city, fax, hotline,
     image_urls, description, lat, long, link_ggmap, is_active
 ) VALUES
 (
+    '32111111-1111-4111-8111-111111111101'::UUID,
     'CGV Sư Vạn Hạnh',
     '19001530',
     '11 Sư Vạn Hạnh, Phường Hoà Hưng, TP.HCM',
@@ -98,6 +104,7 @@ INSERT INTO public.cinema (
     true
 ),
 (
+    '32111111-1111-4111-8111-111111111102'::UUID,
     'CGV Landmark 81',
     '19001530',
     '720A Điện Biên Phủ, Phường Thạnh Mỹ Tây, TP.HCM',
@@ -112,6 +119,7 @@ INSERT INTO public.cinema (
     true
 ),
 (
+    '32111111-1111-4111-8111-111111111103'::UUID,
     'CGV SC VivoCity',
     '19001530',
     '1058 Nguyễn Văn Linh, Phường Tân Hưng, TP.HCM',
@@ -126,6 +134,7 @@ INSERT INTO public.cinema (
     true
 ),
 (
+    '32111111-1111-4111-8111-111111111104'::UUID,
     'CGV Hùng Vương Plaza',
     '19001530',
     '126 Hồng Bàng, Phường Chợ Lớn, TP.HCM',
@@ -140,6 +149,7 @@ INSERT INTO public.cinema (
     true
 ),
 (
+    '32111111-1111-4111-8111-111111111105'::UUID,
     'CGV Giga Mall',
     '19001530',
     '240 Phạm Văn Đồng, Phường Hiệp Bình, TP.HCM',
@@ -154,6 +164,7 @@ INSERT INTO public.cinema (
     true
 ),
 (
+    '32111111-1111-4111-8111-111111111106'::UUID,
     'CGV Vincom Thủ Đức',
     '19001530',
     '216 Võ Văn Ngân, Phường Thủ Đức, TP.HCM',
@@ -168,6 +179,7 @@ INSERT INTO public.cinema (
     true
 ),
 (
+    '32111111-1111-4111-8111-111111111107'::UUID,
     'CGV Pearl Plaza',
     '19001530',
     '561A Điện Biên Phủ, Phường Thạnh Mỹ Tây, TP.HCM',
@@ -205,74 +217,112 @@ ON CONFLICT (lower(trim(name))) WHERE deleted_at IS NULL DO UPDATE SET
 --      * standard (10x10 = 100 ghế): A-D Ghế thường | E-H Ghế VIP | I Ghế VIP Gold   | J Sweetbox     (không lắp deluxe)
 
 
-WITH room_seed(cinema_name, room_name, room_type) AS (
+WITH room_seed(room_seq, room_id, cinema_id, cinema_name, room_name, room_type) AS (
     VALUES
         -- CGV Sư Vạn Hạnh (5 phòng -> Flagship)
-        ('CGV Sư Vạn Hạnh',      'IMAX Theater',  'imax'),
-        ('CGV Sư Vạn Hạnh',      '4DX Theater',   '4dx'),
-        ('CGV Sư Vạn Hạnh',      'Cinema 03',     'standard'),
-        ('CGV Sư Vạn Hạnh',      'Cinema 04',     'standard'),
-        ('CGV Sư Vạn Hạnh',      'Cinema 05',     'standard'),
+        ( 1, '33111111-1111-4111-8111-111111111101'::UUID, '32111111-1111-4111-8111-111111111101'::UUID, 'CGV Sư Vạn Hạnh',      'IMAX Theater',  'imax'),
+        ( 2, '33111111-1111-4111-8111-111111111102'::UUID, '32111111-1111-4111-8111-111111111101'::UUID, 'CGV Sư Vạn Hạnh',      '4DX Theater',   '4dx'),
+        ( 3, '33111111-1111-4111-8111-111111111103'::UUID, '32111111-1111-4111-8111-111111111101'::UUID, 'CGV Sư Vạn Hạnh',      'Cinema 03',     'standard'),
+        ( 4, '33111111-1111-4111-8111-111111111104'::UUID, '32111111-1111-4111-8111-111111111101'::UUID, 'CGV Sư Vạn Hạnh',      'Cinema 04',     'standard'),
+        ( 5, '33111111-1111-4111-8111-111111111105'::UUID, '32111111-1111-4111-8111-111111111101'::UUID, 'CGV Sư Vạn Hạnh',      'Cinema 05',     'standard'),
 
         -- CGV Landmark 81 (5 phòng -> Flagship)
-        ('CGV Landmark 81',      'IMAX Landmark', 'imax'),
-        ('CGV Landmark 81',      '4DX Landmark',  '4dx'),
-        ('CGV Landmark 81',      'Cinema 03',     'standard'),
-        ('CGV Landmark 81',      'Cinema 04',     'standard'),
-        ('CGV Landmark 81',      'Cinema 05',     'standard'),
+        ( 6, '33111111-1111-4111-8111-111111111106'::UUID, '32111111-1111-4111-8111-111111111102'::UUID, 'CGV Landmark 81',      'IMAX Landmark', 'imax'),
+        ( 7, '33111111-1111-4111-8111-111111111107'::UUID, '32111111-1111-4111-8111-111111111102'::UUID, 'CGV Landmark 81',      '4DX Landmark',  '4dx'),
+        ( 8, '33111111-1111-4111-8111-111111111108'::UUID, '32111111-1111-4111-8111-111111111102'::UUID, 'CGV Landmark 81',      'Cinema 03',     'standard'),
+        ( 9, '33111111-1111-4111-8111-111111111109'::UUID, '32111111-1111-4111-8111-111111111102'::UUID, 'CGV Landmark 81',      'Cinema 04',     'standard'),
+        (10, '33111111-1111-4111-8111-111111111110'::UUID, '32111111-1111-4111-8111-111111111102'::UUID, 'CGV Landmark 81',      'Cinema 05',     'standard'),
 
         -- CGV SC VivoCity (5 phòng -> Flagship)
-        ('CGV SC VivoCity',      'IMAX Vivo',     'imax'),
-        ('CGV SC VivoCity',      '4DX Vivo',      '4dx'),
-        ('CGV SC VivoCity',      'Cinema 03',     'standard'),
-        ('CGV SC VivoCity',      'Cinema 04',     'standard'),
-        ('CGV SC VivoCity',      'Cinema 05',     'standard'),
+        (11, '33111111-1111-4111-8111-111111111111'::UUID, '32111111-1111-4111-8111-111111111103'::UUID, 'CGV SC VivoCity',      'IMAX Vivo',     'imax'),
+        (12, '33111111-1111-4111-8111-111111111112'::UUID, '32111111-1111-4111-8111-111111111103'::UUID, 'CGV SC VivoCity',      '4DX Vivo',      '4dx'),
+        (13, '33111111-1111-4111-8111-111111111113'::UUID, '32111111-1111-4111-8111-111111111103'::UUID, 'CGV SC VivoCity',      'Cinema 03',     'standard'),
+        (14, '33111111-1111-4111-8111-111111111114'::UUID, '32111111-1111-4111-8111-111111111103'::UUID, 'CGV SC VivoCity',      'Cinema 04',     'standard'),
+        (15, '33111111-1111-4111-8111-111111111115'::UUID, '32111111-1111-4111-8111-111111111103'::UUID, 'CGV SC VivoCity',      'Cinema 05',     'standard'),
 
         -- CGV Hùng Vương Plaza (4 phòng -> Premium)
-        ('CGV Hùng Vương Plaza', 'IMAX Chợ Lớn',  'imax'),
-        ('CGV Hùng Vương Plaza', 'Cinema 02',     'standard'),
-        ('CGV Hùng Vương Plaza', 'Cinema 03',     'standard'),
-        ('CGV Hùng Vương Plaza', 'Cinema 04',     'standard'),
+        (16, '33111111-1111-4111-8111-111111111116'::UUID, '32111111-1111-4111-8111-111111111104'::UUID, 'CGV Hùng Vương Plaza', 'IMAX Chợ Lớn',  'imax'),
+        (17, '33111111-1111-4111-8111-111111111117'::UUID, '32111111-1111-4111-8111-111111111104'::UUID, 'CGV Hùng Vương Plaza', 'Cinema 02',     'standard'),
+        (18, '33111111-1111-4111-8111-111111111118'::UUID, '32111111-1111-4111-8111-111111111104'::UUID, 'CGV Hùng Vương Plaza', 'Cinema 03',     'standard'),
+        (19, '33111111-1111-4111-8111-111111111119'::UUID, '32111111-1111-4111-8111-111111111104'::UUID, 'CGV Hùng Vương Plaza', 'Cinema 04',     'standard'),
 
         -- CGV Giga Mall (4 phòng -> Premium)
-        ('CGV Giga Mall',        '4DX Giga',      '4dx'),
-        ('CGV Giga Mall',        'Cinema 02',     'standard'),
-        ('CGV Giga Mall',        'Cinema 03',     'standard'),
-        ('CGV Giga Mall',        'Cinema 04',     'standard'),
+        (20, '33111111-1111-4111-8111-111111111120'::UUID, '32111111-1111-4111-8111-111111111105'::UUID, 'CGV Giga Mall',        '4DX Giga',      '4dx'),
+        (21, '33111111-1111-4111-8111-111111111121'::UUID, '32111111-1111-4111-8111-111111111105'::UUID, 'CGV Giga Mall',        'Cinema 02',     'standard'),
+        (22, '33111111-1111-4111-8111-111111111122'::UUID, '32111111-1111-4111-8111-111111111105'::UUID, 'CGV Giga Mall',        'Cinema 03',     'standard'),
+        (23, '33111111-1111-4111-8111-111111111123'::UUID, '32111111-1111-4111-8111-111111111105'::UUID, 'CGV Giga Mall',        'Cinema 04',     'standard'),
 
         -- CGV Vincom Thủ Đức (4 phòng -> Standard)
-        ('CGV Vincom Thủ Đức',   'Cinema 01',     'standard'),
-        ('CGV Vincom Thủ Đức',   'Cinema 02',     'standard'),
-        ('CGV Vincom Thủ Đức',   'Cinema 03',     'standard'),
-        ('CGV Vincom Thủ Đức',   'Cinema 04',     'standard'),
+        (24, '33111111-1111-4111-8111-111111111124'::UUID, '32111111-1111-4111-8111-111111111106'::UUID, 'CGV Vincom Thủ Đức',   'Cinema 01',     'standard'),
+        (25, '33111111-1111-4111-8111-111111111125'::UUID, '32111111-1111-4111-8111-111111111106'::UUID, 'CGV Vincom Thủ Đức',   'Cinema 02',     'standard'),
+        (26, '33111111-1111-4111-8111-111111111126'::UUID, '32111111-1111-4111-8111-111111111106'::UUID, 'CGV Vincom Thủ Đức',   'Cinema 03',     'standard'),
+        (27, '33111111-1111-4111-8111-111111111127'::UUID, '32111111-1111-4111-8111-111111111106'::UUID, 'CGV Vincom Thủ Đức',   'Cinema 04',     'standard'),
 
         -- CGV Pearl Plaza (4 phòng -> Standard)
-        ('CGV Pearl Plaza',      'Cinema 01',     'standard'),
-        ('CGV Pearl Plaza',      'Cinema 02',     'standard'),
-        ('CGV Pearl Plaza',      'Cinema 03',     'standard'),
-        ('CGV Pearl Plaza',      'Cinema 04',     'standard')
+        (28, '33111111-1111-4111-8111-111111111128'::UUID, '32111111-1111-4111-8111-111111111107'::UUID, 'CGV Pearl Plaza',      'Cinema 01',     'standard'),
+        (29, '33111111-1111-4111-8111-111111111129'::UUID, '32111111-1111-4111-8111-111111111107'::UUID, 'CGV Pearl Plaza',      'Cinema 02',     'standard'),
+        (30, '33111111-1111-4111-8111-111111111130'::UUID, '32111111-1111-4111-8111-111111111107'::UUID, 'CGV Pearl Plaza',      'Cinema 03',     'standard'),
+        (31, '33111111-1111-4111-8111-111111111131'::UUID, '32111111-1111-4111-8111-111111111107'::UUID, 'CGV Pearl Plaza',      'Cinema 04',     'standard')
 ),
 upserted_rooms AS (
-    INSERT INTO public.room (cinema_id, name, room_type)
+    INSERT INTO public.room (id, cinema_id, name, room_type)
     SELECT
+        rs.room_id,
         c.id,
         rs.room_name,
         rs.room_type::public.room_room_type_enum
     FROM room_seed rs
     INNER JOIN public.cinema c
-        ON lower(trim(c.name)) = lower(trim(rs.cinema_name))
+        ON (c.id = rs.cinema_id OR lower(trim(c.name)) = lower(trim(rs.cinema_name)))
        AND c.deleted_at IS NULL
     ON CONFLICT (cinema_id, name) DO UPDATE SET
         room_type  = EXCLUDED.room_type,
         updated_at = now(),
         deleted_at = NULL
-    RETURNING id AS room_id, room_type
+    RETURNING id AS room_id, cinema_id, room_type, name
+),
+rooms_with_seq AS (
+    SELECT DISTINCT ON (ur.room_id)
+        ur.room_id,
+        ur.room_type,
+        rs.room_seq
+    FROM upserted_rooms ur
+    INNER JOIN public.cinema c ON c.id = ur.cinema_id
+    INNER JOIN room_seed rs
+        ON rs.room_id = ur.room_id
+        OR (lower(trim(rs.cinema_name)) = lower(trim(c.name)) AND lower(trim(rs.room_name)) = lower(trim(ur.name)))
+    ORDER BY ur.room_id, (rs.room_id = ur.room_id) DESC
 ),
 seat_layout AS (
     SELECT
+        ('34' || lpad(ur.room_seq::TEXT, 6, '0') || '-1111-4111-8111-' || lpad(((ascii(row_char) - 64) * 100 + col_num)::TEXT, 12, '0'))::UUID AS seat_id,
         ur.room_id,
         row_char AS seat_row,
         col_num::VARCHAR(10) AS seat_col,
+        CASE
+            WHEN ur.room_type = 'imax'::public.room_room_type_enum THEN
+                CASE
+                    WHEN row_char IN ('A','B','C')     THEN '31111111-1111-4111-8111-111111111101'::UUID
+                    WHEN row_char IN ('D','E','F','G') THEN '31111111-1111-4111-8111-111111111102'::UUID
+                    WHEN row_char IN ('H','I')         THEN '31111111-1111-4111-8111-111111111103'::UUID
+                    WHEN row_char IN ('J','K')         THEN '31111111-1111-4111-8111-111111111105'::UUID
+                    ELSE                                    '31111111-1111-4111-8111-111111111104'::UUID
+                END
+            WHEN ur.room_type = '4dx'::public.room_room_type_enum THEN
+                CASE
+                    WHEN row_char IN ('A','B')         THEN '31111111-1111-4111-8111-111111111101'::UUID
+                    WHEN row_char IN ('C','D','E','F') THEN '31111111-1111-4111-8111-111111111102'::UUID
+                    WHEN row_char = 'G'                THEN '31111111-1111-4111-8111-111111111103'::UUID
+                    ELSE                                    '31111111-1111-4111-8111-111111111105'::UUID
+                END
+            ELSE
+                CASE
+                    WHEN row_char IN ('A','B','C','D') THEN '31111111-1111-4111-8111-111111111101'::UUID
+                    WHEN row_char IN ('E','F','G','H') THEN '31111111-1111-4111-8111-111111111102'::UUID
+                    WHEN row_char = 'I'                THEN '31111111-1111-4111-8111-111111111103'::UUID
+                    ELSE                                    '31111111-1111-4111-8111-111111111104'::UUID
+                END
+        END AS seat_type_id,
         CASE
             WHEN ur.room_type = 'imax'::public.room_room_type_enum THEN
                 CASE
@@ -297,7 +347,7 @@ seat_layout AS (
                     ELSE                                    'Ghế đôi Sweetbox'
                 END
         END AS seat_type_name
-    FROM upserted_rooms ur
+    FROM rooms_with_seq ur
     CROSS JOIN LATERAL unnest(
         CASE
             WHEN ur.room_type = 'imax'::public.room_room_type_enum
@@ -313,15 +363,16 @@ seat_layout AS (
         END
     ) AS col_num
 )
-INSERT INTO public.seat (room_id, seat_type_id, "row", col)
+INSERT INTO public.seat (id, room_id, seat_type_id, "row", col)
 SELECT
+    sl.seat_id,
     sl.room_id,
     st.id,
     sl.seat_row,
     sl.seat_col
 FROM seat_layout sl
 INNER JOIN public.seat_type st
-    ON lower(trim(st.name)) = lower(trim(sl.seat_type_name))
+    ON (st.id = sl.seat_type_id OR lower(trim(st.name)) = lower(trim(sl.seat_type_name)))
    AND st.deleted_at IS NULL
 ON CONFLICT (room_id, "row", col) DO UPDATE SET
     seat_type_id = EXCLUDED.seat_type_id,

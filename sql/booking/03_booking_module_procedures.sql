@@ -895,7 +895,7 @@ BEGIN
         INNER JOIN public.users u ON b.user_id = u.id AND u.deleted_at IS NULL
         INNER JOIN public.showtime st ON b.showtime_id = st.id AND st.deleted_at IS NULL
         INNER JOIN public.movie m ON st.movie_id = m.id AND m.deleted_at IS NULL
-        INNER JOIN public.room r ON st.cinema_id = r.cinema_id AND st.room_no = r.room_no AND r.deleted_at IS NULL
+        INNER JOIN public.room r ON st.room_id = r.id AND r.deleted_at IS NULL
         INNER JOIN public.cinema c ON r.cinema_id = c.id AND c.deleted_at IS NULL
         LEFT JOIN public.promotion p ON b.promotion_id = p.id AND p.deleted_at IS NULL
         WHERE b.deleted_at IS NULL
@@ -965,7 +965,7 @@ BEGIN
             ROUND(COALESCE(AVG(b.final_amount), 0), 2)::NUMERIC(14,2) AS avg_order_value
         FROM public.showtime st
         INNER JOIN public.movie m ON st.movie_id = m.id AND m.deleted_at IS NULL
-        INNER JOIN public.room r ON st.cinema_id = r.cinema_id AND st.room_no = r.room_no AND r.deleted_at IS NULL
+        INNER JOIN public.room r ON st.room_id = r.id AND r.deleted_at IS NULL
         INNER JOIN public.cinema c ON r.cinema_id = c.id AND c.deleted_at IS NULL
         LEFT JOIN public.booking b
             ON st.id = b.showtime_id

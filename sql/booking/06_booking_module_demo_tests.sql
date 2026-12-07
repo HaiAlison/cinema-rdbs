@@ -214,7 +214,6 @@ END $$;
 -- Test 2.1a: TRG_prevent_seat_double_booking (INSERT trùng ghế & SAI phòng) + Soft-Delete cho phép đặt lại ghế cũ
 DO $$
 DECLARE
-    v_user_id UUID;
     v_bk_st RECORD;
     v_occupied RECORD;
     v_tmp_bk UUID;
@@ -222,8 +221,10 @@ BEGIN
     RAISE NOTICE '--- TEST 2.1a: TRG_prevent_seat_double_booking (chặn trùng ghế & sai phòng) ---';
 
     SELECT id, showtime_id, user_id INTO v_bk_st FROM public.booking WHERE id = '55000000-0000-4000-8000-000000000001';
-    SELECT cinema_id, room_no, "row", col INTO v_occupied
-    FROM public.booking_detail WHERE booking_id = v_bk_st.id AND ticket_no = 1;
+    SELECT bd.seat_id, s.room_id INTO v_occupied
+    FROM public.booking_detail bd
+    JOIN public.seat s ON s.id = bd.seat_id
+    WHERE bd.booking_id = v_bk_st.id AND bd.ticket_no = 1;
 
     -- Tạo đơn tạm trên đúng suất chiếu đó (bỏ qua check start_time bằng insert trực tiếp để test mọi suất)
     INSERT INTO public.booking (booking_code, user_id, showtime_id, status, expire_at)
@@ -231,8 +232,8 @@ BEGIN
     RETURNING id INTO v_tmp_bk;
 
     BEGIN
-        INSERT INTO public.booking_detail (booking_id, ticket_no, price, status, qrcode, cinema_id, room_no, "row", col)
-        VALUES (v_tmp_bk, 1, 90000.00, 'active', 'QR-FAIL-CONFL', v_occupied.cinema_id, v_occupied.room_no, v_occupied."row", v_occupied.col);
+        INSERT INTO public.booking_detail (booking_id, ticket_no, seat_id, price, status, qrcode)
+        VALUES (v_tmp_bk, 1, v_occupied.seat_id, 90000.00, 'active', 'QR-FAIL-CONFL');
         RAISE EXCEPTION 'FAIL: Trigger không chặn được INSERT trùng ghế!';
     EXCEPTION WHEN OTHERS THEN
         IF SQLERRM LIKE 'FAIL:%' THEN RAISE; END IF;
@@ -241,10 +242,10 @@ BEGIN
 
     -- Kiểm tra sai phòng chiếu
     BEGIN
-        INSERT INTO public.booking_detail (booking_id, ticket_no, price, status, qrcode, cinema_id, room_no, "row", col)
-        SELECT v_tmp_bk, 1, 90000.00, 'active', 'QR-FAIL-ROOM', s.cinema_id, s.room_no, s."row", s.col
+        INSERT INTO public.booking_detail (booking_id, ticket_no, seat_id, price, status, qrcode)
+        SELECT v_tmp_bk, 1, s.id, 90000.00, 'active', 'QR-FAIL-ROOM'
         FROM public.seat s
-        WHERE (s.cinema_id <> v_occupied.cinema_id OR s.room_no <> v_occupied.room_no)
+        WHERE s.room_id <> v_occupied.room_id
           AND s.deleted_at IS NULL
         LIMIT 1;
         IF FOUND THEN
@@ -277,8 +278,8 @@ BEGIN
     VALUES ('TEST_REACT_' || public.uuid_generate_v4(), v_source.user_id, v_source.showtime_id, now() + INTERVAL '15 minutes')
     RETURNING id INTO v_other_id;
 
-    INSERT INTO public.booking_detail (booking_id, ticket_no, price, cinema_id, room_no, "row", col)
-    VALUES (v_other_id, 1, v_seat.price, v_seat.cinema_id, v_seat.room_no, v_seat."row", v_seat.col);
+    INSERT INTO public.booking_detail (booking_id, ticket_no, seat_id, price)
+    VALUES (v_other_id, 1, v_seat.seat_id, v_seat.price);
 
     BEGIN
         UPDATE public.booking SET deleted_at = NULL WHERE id = v_source.id;
@@ -303,19 +304,29 @@ BEGIN
     RAISE NOTICE '--- TEST 2.1c: Ràng buộc không để trống đúng 1 ghế lẻ (Single-Seat Gap - DEFERRABLE) ---';
     SELECT showtime_id, user_id INTO v_st FROM public.booking WHERE id = '55000000-0000-4000-8000-000000000001';
 
-    SELECT s.cinema_id, s.room_no, s."row", s.col INTO v_c2
+    SELECT s.id AS seat_id, s."row", s.col INTO v_c2
     FROM public.showtime st
-    JOIN public.seat s ON s.cinema_id = st.cinema_id AND s.room_no = st.room_no
-    WHERE st.id = v_st.showtime_id AND s."row" = 'C' AND s.col = 2 AND s.deleted_at IS NULL;
+    JOIN public.seat s ON s.room_id = st.room_id
+    WHERE st.id = v_st.showtime_id AND s."row" = 'C' AND s.col::INT = 2 AND s.deleted_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM public.booking_detail bd
+          JOIN public.booking b ON b.id = bd.booking_id
+          WHERE b.showtime_id = v_st.showtime_id
+            AND bd.seat_id IN (
+                SELECT id FROM public.seat
+                WHERE room_id = st.room_id AND "row" = 'C' AND col::INT IN (1, 2) AND deleted_at IS NULL
+            )
+            AND bd.status <> 'cancelled' AND bd.deleted_at IS NULL AND b.deleted_at IS NULL
+      );
 
-    IF v_c2.col IS NOT NULL THEN
+    IF v_c2.seat_id IS NOT NULL THEN
         BEGIN
             INSERT INTO public.booking (booking_code, user_id, showtime_id, status, expire_at)
             VALUES ('TEST_GAP_' || to_char(clock_timestamp(), 'HH24MISSMS'), v_st.user_id, v_st.showtime_id, 'pending', now() + INTERVAL '15 minutes')
             RETURNING id INTO v_bk_gap;
 
-            INSERT INTO public.booking_detail (booking_id, ticket_no, price, status, qrcode, cinema_id, room_no, "row", col)
-            VALUES (v_bk_gap, 1, 90000.00, 'active', 'QR-GAP', v_c2.cinema_id, v_c2.room_no, v_c2."row", v_c2.col);
+            INSERT INTO public.booking_detail (booking_id, ticket_no, seat_id, price, status, qrcode)
+            VALUES (v_bk_gap, 1, v_c2.seat_id, 90000.00, 'active', 'QR-GAP');
 
             -- Ép trigger deferred chạy ngay trong sub-block để kiểm chứng bắt lỗi
             SET CONSTRAINTS TRG_check_single_seat_gap_detail IMMEDIATE;

@@ -26,7 +26,7 @@ DECLARE
     v_movie UUID;
     v_room  UUID;
 BEGIN
-    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND status IN ('now_showing', 'coming_soon') ORDER BY title LIMIT 1;
     SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
     CALL sp_insert_showtime(v_movie, v_room,
         TIMESTAMP '2027-01-20 10:00' AT TIME ZONE 'Asia/Ho_Chi_Minh',
@@ -41,7 +41,7 @@ SELECT * FROM sp_search_showtimes(NULL, NULL, NULL, TIMESTAMPTZ '2027-01-01', TI
 DO $$
 DECLARE v UUID; v_movie UUID; v_room UUID;
 BEGIN
-    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND status IN ('now_showing', 'coming_soon') ORDER BY title LIMIT 1;
     SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
     CALL sp_insert_showtime(v_movie, v_room, TIMESTAMPTZ '2020-01-01 10:00+07', NULL, 'vi', NULL, 90000, 'upcoming', v);
 EXCEPTION WHEN OTHERS THEN RAISE NOTICE '1.2a (đúng như mong đợi): %', SQLERRM; END $$;
@@ -49,7 +49,7 @@ EXCEPTION WHEN OTHERS THEN RAISE NOTICE '1.2a (đúng như mong đợi): %', SQL
 DO $$
 DECLARE v UUID; v_movie UUID; v_room UUID;
 BEGIN
-    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND status IN ('now_showing', 'coming_soon') ORDER BY title LIMIT 1;
     SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
     CALL sp_insert_showtime(v_movie, v_room, TIMESTAMPTZ '2027-03-01 10:00+07', NULL, 'vi', NULL, 0, 'upcoming', v);
 EXCEPTION WHEN OTHERS THEN RAISE NOTICE '1.2b (đúng như mong đợi): %', SQLERRM; END $$;
@@ -57,7 +57,7 @@ EXCEPTION WHEN OTHERS THEN RAISE NOTICE '1.2b (đúng như mong đợi): %', SQL
 DO $$
 DECLARE v UUID; v_movie UUID; v_room UUID;
 BEGIN
-    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND status IN ('now_showing', 'coming_soon') ORDER BY title LIMIT 1;
     SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
     CALL sp_insert_showtime(v_movie, v_room, TIMESTAMPTZ '2027-03-01 10:00+07', NULL, 'en', NULL, 90000, 'upcoming', v);
 EXCEPTION WHEN OTHERS THEN RAISE NOTICE '1.2c (đúng như mong đợi): %', SQLERRM; END $$;
@@ -65,7 +65,7 @@ EXCEPTION WHEN OTHERS THEN RAISE NOTICE '1.2c (đúng như mong đợi): %', SQL
 DO $$
 DECLARE v UUID; v_movie UUID; v_room UUID;
 BEGIN
-    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND status IN ('now_showing', 'coming_soon') ORDER BY title LIMIT 1;
     SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
     CALL sp_insert_showtime(v_movie, v_room, TIMESTAMPTZ '2027-03-01 10:00+07', TIMESTAMPTZ '2027-03-01 10:10+07', 'vi', NULL, 90000, 'upcoming', v);
 EXCEPTION WHEN OTHERS THEN RAISE NOTICE '1.2d (đúng như mong đợi): %', SQLERRM; END $$;
@@ -147,10 +147,27 @@ DO $$ BEGIN
     UPDATE showtime SET status = 'cancelled' WHERE id = 'a0000000-0000-0000-0000-000000000002';
 EXCEPTION WHEN OTHERS THEN RAISE NOTICE '2.3 (đúng như mong đợi): %', SQLERRM; END $$;
 
--- 2.4 Hợp lệ: hủy suất 7 (chưa có vé) rồi trả về trạng thái cũ
-UPDATE showtime SET status = 'cancelled' WHERE id = 'a0000000-0000-0000-0000-000000000007';
-SELECT id, status FROM showtime WHERE id = 'a0000000-0000-0000-0000-000000000007';
-UPDATE showtime SET status = 'upcoming' WHERE id = 'a0000000-0000-0000-0000-000000000007';
+-- 2.4 Hợp lệ: hủy một suất chưa có vé rồi trả về trạng thái cũ
+DO $$
+DECLARE
+    v_st_id UUID;
+    v_old   showtime_status_enum;
+BEGIN
+    SELECT id, status INTO v_st_id, v_old
+    FROM showtime
+    WHERE deleted_at IS NULL
+      AND status IN ('upcoming', 'open')
+      AND fn_showtime_sold_seats(id) = 0
+    ORDER BY start_time
+    LIMIT 1;
+    IF v_st_id IS NULL THEN
+        RAISE NOTICE '2.4 Bỏ qua: không tìm thấy suất chưa có vé.';
+        RETURN;
+    END IF;
+    UPDATE showtime SET status = 'cancelled' WHERE id = v_st_id;
+    UPDATE showtime SET status = v_old WHERE id = v_st_id;
+    RAISE NOTICE '2.4 Đã hủy rồi khôi phục trạng thái "%" cho suất %', v_old, v_st_id;
+END $$;
 
 -- =============================================================================
 -- 3. MỤC 2.2.2: TRIGGER THUỘC TÍNH DẪN XUẤT (available_seats -> status)
@@ -171,7 +188,7 @@ BEGIN
     SELECT room_id INTO v_room FROM showtime WHERE id = c_st;
     SELECT id INTO v_user FROM users WHERE deleted_at IS NULL ORDER BY code LIMIT 1;
     SELECT s.id, s."row" || s."col" AS label INTO v_seat
-    FROM seat s WHERE s.room_id = v_room AND s.deleted_at IS NULL ORDER BY s."row", s."col" LIMIT 1;
+    FROM seat s WHERE s.room_id = v_room AND s.deleted_at IS NULL ORDER BY s."row", s."col"::INT LIMIT 1;
 
     IF v_seat.id IS NULL THEN
         RAISE NOTICE '3.x Phòng của suất 4 chưa có ghế (bảng seat) -> bỏ qua kịch bản này.';
@@ -184,8 +201,8 @@ BEGIN
     -- 3.1 Đặt 1 vé (booking pending) -> available_seats giảm 1
     INSERT INTO booking (id, booking_code, user_id, showtime_id, ticket_total, final_amount, status)
     VALUES (v_bk, 'BK-DEMO-F1', v_user, c_st, 90000, 90000, 'pending');
-    INSERT INTO booking_detail (id, booking_id, seat_id, seat_label, seat_type, price, status)
-    VALUES ('d0000000-0000-0000-0000-0000000000f1', v_bk, v_seat.id, v_seat.label, 'standard', 90000, 'active');
+    INSERT INTO booking_detail (id, booking_id, ticket_no, seat_id, seat_label, seat_type, price, status)
+    VALUES ('d0000000-0000-0000-0000-0000000000f1', v_bk, 1, v_seat.id, v_seat.label, 'standard', 90000, 'active');
     SELECT available_seats, status::TEXT INTO v_av, v_stat FROM showtime WHERE id = c_st;
     RAISE NOTICE '3.1 Sau khi đặt 1 vé: available_seats=%, status=%', v_av, v_stat;
 
@@ -218,7 +235,7 @@ $$;
 -- 4.1 SP 1: tìm suất chiếu theo từ khóa / khoảng ngày / trạng thái / giá tối đa
 SELECT * FROM sp_search_showtimes(NULL, NULL, NULL, TIMESTAMPTZ '2026-12-01 00:00+07', TIMESTAMPTZ '2026-12-03 00:00+07', NULL, NULL);
 SELECT * FROM sp_search_showtimes(NULL, NULL, NULL, NULL, NULL, 'open', 100000);
-SELECT * FROM sp_search_showtimes((SELECT name FROM movie WHERE deleted_at IS NULL ORDER BY name LIMIT 1), NULL, NULL, NULL, NULL, NULL, NULL);
+SELECT * FROM sp_search_showtimes((SELECT title FROM movie WHERE deleted_at IS NULL ORDER BY title LIMIT 1), NULL, NULL, NULL, NULL, NULL, NULL);
 
 -- 4.2 SP 2: thống kê theo phim (HAVING: ít nhất 1 suất, doanh thu >= 0 / >= 200000)
 SELECT * FROM sp_stat_showtimes_by_movie(TIMESTAMPTZ '2026-12-01', TIMESTAMPTZ '2027-01-01', NULL, 1, 0);
@@ -256,7 +273,7 @@ DECLARE
     c_b CONSTANT UUID := 'a2000000-0000-0000-0000-000000000002';
     v_movie UUID; v_room UUID;
 BEGIN
-    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND status IN ('now_showing', 'coming_soon') ORDER BY title LIMIT 1;
     SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
     -- A đã hủy (14:00-16:00); B (14:30-16:30) xếp được vì A đã hủy
     INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price) VALUES
@@ -284,7 +301,7 @@ DECLARE
     c_b CONSTANT UUID := 'a2000000-0000-0000-0000-000000000022';
     v_movie UUID; v_room UUID;
 BEGIN
-    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND status IN ('now_showing', 'coming_soon') ORDER BY title LIMIT 1;
     SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
     INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price, deleted_at) VALUES
         (c_a, v_movie, v_room, TIMESTAMPTZ '2027-02-12 14:00+07', TIMESTAMPTZ '2027-02-12 16:00+07', 'vi', 'open', 90000, now());
@@ -306,7 +323,7 @@ DECLARE
     c_bk CONSTANT UUID := 'b2000000-0000-0000-0000-000000000003';
     v_movie UUID; v_room UUID; v_user UUID; v_cap INT; v_av INT; v_seat RECORD; n INT := 0;
 BEGIN
-    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND status IN ('now_showing', 'coming_soon') ORDER BY title LIMIT 1;
     SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
     SELECT id INTO v_user  FROM users WHERE deleted_at IS NULL ORDER BY code LIMIT 1;
     v_cap := fn_room_capacity(v_room);
@@ -315,10 +332,10 @@ BEGIN
     INSERT INTO booking (id, booking_code, user_id, showtime_id, ticket_total, final_amount, status)
     VALUES (c_bk, 'BK-DEMO-63', v_user, c_st, 180000, 180000, 'pending');
     FOR v_seat IN SELECT s.id, s."row" || s."col" AS label FROM seat s
-                  WHERE s.room_id = v_room AND s.deleted_at IS NULL ORDER BY s."row", s."col" LIMIT 2 LOOP
+                  WHERE s.room_id = v_room AND s.deleted_at IS NULL ORDER BY s."row", s."col"::INT LIMIT 2 LOOP
         n := n + 1;
-        INSERT INTO booking_detail (id, booking_id, seat_id, seat_label, seat_type, price, status)
-        VALUES (('d2000000-0000-0000-0000-' || lpad((30 + n)::TEXT, 12, '0'))::UUID, c_bk, v_seat.id, v_seat.label, 'standard', 90000, 'active');
+        INSERT INTO booking_detail (id, booking_id, ticket_no, seat_id, seat_label, seat_type, price, status)
+        VALUES (('d2000000-0000-0000-0000-' || lpad((30 + n)::TEXT, 12, '0'))::UUID, c_bk, n, v_seat.id, v_seat.label, 'standard', 90000, 'active');
     END LOOP;
     SELECT available_seats INTO v_av FROM showtime WHERE id = c_st;
     RAISE NOTICE '6.3a Sau khi đặt % vé: available_seats=% (kỳ vọng %) -> %', n, v_av, v_cap - n,
@@ -339,20 +356,20 @@ DECLARE
     c_b2 CONSTANT UUID := 'b2000000-0000-0000-0000-000000000042';
     v_movie UUID; v_room UUID; v_user UUID; v_cap INT; v_seat RECORD; a1 INT; a2 INT;
 BEGIN
-    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND status IN ('now_showing', 'coming_soon') ORDER BY title LIMIT 1;
     SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
     SELECT id INTO v_user  FROM users WHERE deleted_at IS NULL ORDER BY code LIMIT 1;
     v_cap := fn_room_capacity(v_room);
     SELECT s.id, s."row" || s."col" AS label INTO v_seat FROM seat s
-    WHERE s.room_id = v_room AND s.deleted_at IS NULL ORDER BY s."row", s."col" LIMIT 1;
+    WHERE s.room_id = v_room AND s.deleted_at IS NULL ORDER BY s."row", s."col"::INT LIMIT 1;
     INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price) VALUES
         (c_s1, v_movie, v_room, TIMESTAMPTZ '2027-02-13 10:00+07', TIMESTAMPTZ '2027-02-13 12:00+07', 'vi', 'upcoming', 90000),
         (c_s2, v_movie, v_room, TIMESTAMPTZ '2027-02-14 10:00+07', TIMESTAMPTZ '2027-02-14 12:00+07', 'vi', 'upcoming', 90000);
     INSERT INTO booking (id, booking_code, user_id, showtime_id, ticket_total, final_amount, status) VALUES
         (c_b1, 'BK-DEMO-41', v_user, c_s1, 90000, 90000, 'pending'),
         (c_b2, 'BK-DEMO-42', v_user, c_s1, 0, 0, 'pending');
-    INSERT INTO booking_detail (id, booking_id, seat_id, seat_label, seat_type, price, status)
-    VALUES ('d2000000-0000-0000-0000-000000000041', c_b1, v_seat.id, v_seat.label, 'standard', 90000, 'active');
+    INSERT INTO booking_detail (id, booking_id, ticket_no, seat_id, seat_label, seat_type, price, status)
+    VALUES ('d2000000-0000-0000-0000-000000000041', c_b1, 1, v_seat.id, v_seat.label, 'standard', 90000, 'active');
 
     SELECT (SELECT available_seats FROM showtime WHERE id = c_s1), (SELECT available_seats FROM showtime WHERE id = c_s2) INTO a1, a2;
     RAISE NOTICE '6.4a Vé ở suất 1: suất1=% / suất2=% (kỳ vọng % / %) -> %', a1, a2, v_cap - 1, v_cap,
@@ -379,7 +396,7 @@ DECLARE
     c_s2 CONSTANT UUID := 'a2000000-0000-0000-0000-000000000062';
     v_movie UUID; v_rooms UUID[]; v_seat UUID; v_c1 INT; v_c2 INT; a1 INT; a2 INT;
 BEGIN
-    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND status IN ('now_showing', 'coming_soon') ORDER BY title LIMIT 1;
     SELECT array_agg(id ORDER BY cinema_id, name) INTO v_rooms
     FROM (SELECT id, cinema_id, name FROM room WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 2) t;
     IF array_length(v_rooms, 1) < 2 THEN
@@ -415,17 +432,17 @@ DECLARE
     c_bk CONSTANT UUID := 'b2000000-0000-0000-0000-000000000007';
     v_movie UUID; v_room UUID; v_user UUID; v_seat RECORD; v_other UUID[]; s RECORD;
 BEGIN
-    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active AND duration <= 180 ORDER BY duration LIMIT 1;
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND status IN ('now_showing', 'coming_soon') AND duration_minutes <= 180 ORDER BY duration_minutes LIMIT 1;
     SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
     SELECT id INTO v_user  FROM users WHERE deleted_at IS NULL ORDER BY code LIMIT 1;
     SELECT s2.id, s2."row" || s2."col" AS label INTO v_seat FROM seat s2
-    WHERE s2.room_id = v_room AND s2.deleted_at IS NULL ORDER BY s2."row", s2."col" LIMIT 1;
+    WHERE s2.room_id = v_room AND s2.deleted_at IS NULL ORDER BY s2."row", s2."col"::INT LIMIT 1;
     INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price)
     VALUES (c_st, v_movie, v_room, TIMESTAMPTZ '2027-02-15 10:00+07', TIMESTAMPTZ '2027-02-15 13:00+07', 'vi', 'upcoming', 90000);
     INSERT INTO booking (id, booking_code, user_id, showtime_id, ticket_total, final_amount, status)
     VALUES (c_bk, 'BK-DEMO-67', v_user, c_st, 90000, 90000, 'pending');
-    INSERT INTO booking_detail (id, booking_id, seat_id, seat_label, seat_type, price, status)
-    VALUES ('d2000000-0000-0000-0000-000000000067', c_bk, v_seat.id, v_seat.label, 'standard', 90000, 'active');
+    INSERT INTO booking_detail (id, booking_id, ticket_no, seat_id, seat_label, seat_type, price, status)
+    VALUES ('d2000000-0000-0000-0000-000000000067', c_bk, 1, v_seat.id, v_seat.label, 'standard', 90000, 'active');
 
     -- hết ghế: tạm xóa mềm mọi ghế khác của phòng
     SELECT array_agg(id) INTO v_other FROM seat WHERE room_id = v_room AND deleted_at IS NULL AND id <> v_seat.id;
@@ -467,7 +484,7 @@ END $$;
 DO $$
 DECLARE v_movie UUID; v_room UUID; v_id UUID;
 BEGIN
-    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active AND duration > 360 ORDER BY duration LIMIT 1;
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND status IN ('now_showing', 'coming_soon') AND duration_minutes > 360 ORDER BY duration_minutes LIMIT 1;
     SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
     IF v_movie IS NULL THEN
         RAISE NOTICE '6.8 Bỏ qua: chưa có phim nào dài hơn 360 phút trong dữ liệu.'; RETURN;
@@ -481,7 +498,7 @@ DO $$
 DECLARE
     v_movie UUID; v_room UUID; v_slot TIMESTAMPTZ;
 BEGIN
-    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND status IN ('now_showing', 'coming_soon') ORDER BY title LIMIT 1;
     SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
     -- Đầu ngày 01/03/2027: có suất 05:50-07:50 -> giờ trống sớm nhất phải là 08:05 (không phải 08:00)
     INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price)
@@ -513,7 +530,7 @@ DECLARE
     c_bk CONSTANT UUID := 'b2000000-0000-0000-0000-000000000101';
     v_movie UUID; v_room UUID; v_user UUID; v_seat RECORD; n INT := 0; v_rev NUMERIC;
 BEGIN
-    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND status IN ('now_showing', 'coming_soon') ORDER BY title LIMIT 1;
     SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
     SELECT id INTO v_user  FROM users WHERE deleted_at IS NULL ORDER BY code LIMIT 1;
     INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price)
@@ -521,12 +538,12 @@ BEGIN
     INSERT INTO booking (id, booking_code, user_id, showtime_id, ticket_total, final_amount, status, confirmed_at)
     VALUES (c_bk, 'BK-DEMO-101', v_user, c_st, 100000, 100000, 'confirmed', now());
     FOR v_seat IN SELECT s.id, s."row" || s."col" AS label FROM seat s
-                  WHERE s.room_id = v_room AND s.deleted_at IS NULL ORDER BY s."row", s."col" LIMIT 2 LOOP
+                  WHERE s.room_id = v_room AND s.deleted_at IS NULL ORDER BY s."row", s."col"::INT LIMIT 2 LOOP
         n := n + 1;
         -- vé 1 còn hiệu lực (active), vé 2 đã hủy (cancelled): chỉ vé 1 được tính doanh thu
-        INSERT INTO booking_detail (id, booking_id, seat_id, seat_label, seat_type, price, status)
-        VALUES (('d2000000-0000-0000-0000-' || lpad((100 + n)::TEXT, 12, '0'))::UUID, c_bk, v_seat.id, v_seat.label, 'standard', 100000,
-                CASE WHEN n = 1 THEN 'active' ELSE 'cancelled' END);
+        INSERT INTO booking_detail (id, booking_id, ticket_no, seat_id, seat_label, seat_type, price, status)
+        VALUES (('d2000000-0000-0000-0000-' || lpad((100 + n)::TEXT, 12, '0'))::UUID, c_bk, n, v_seat.id, v_seat.label, 'standard', 100000,
+                (CASE WHEN n = 1 THEN 'active' ELSE 'cancelled' END)::booking_detail_status_enum);
     END LOOP;
     v_rev := fn_showtime_revenue(c_st);
     RAISE NOTICE '6.10 Doanh thu suất (1 vé active + 1 vé cancelled): % (kỳ vọng 100000) -> %', v_rev,

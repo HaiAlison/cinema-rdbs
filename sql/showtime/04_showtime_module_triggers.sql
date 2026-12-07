@@ -88,18 +88,19 @@ BEGIN
 
     IF v_recheck THEN
         -- (b) phim
-        SELECT name, release_date, is_active INTO v_movie
+        SELECT title, release_date, status::TEXT AS movie_status INTO v_movie
         FROM movie WHERE id = NEW.movie_id AND deleted_at IS NULL;
         IF NOT FOUND THEN
             RAISE EXCEPTION 'Phim có id=% không tồn tại', NEW.movie_id;
         END IF;
-        IF v_movie.is_active IS NOT TRUE THEN
-            RAISE EXCEPTION 'Phim "%" đang ngừng hoạt động, không thể xếp suất chiếu', v_movie.name;
+        IF v_movie.movie_status NOT IN ('coming_soon', 'now_showing') THEN
+            RAISE EXCEPTION 'Phim "%" đang ở trạng thái "%" (ngừng/đã kết thúc chiếu), không thể xếp suất chiếu',
+                v_movie.title, v_movie.movie_status;
         END IF;
-        IF NEW.start_time < v_movie.release_date THEN
+        IF (NEW.start_time AT TIME ZONE c_tz)::DATE < v_movie.release_date THEN
             RAISE EXCEPTION 'Giờ chiếu % sớm hơn ngày khởi chiếu % của phim "%"',
                 to_char(NEW.start_time AT TIME ZONE c_tz, 'DD/MM/YYYY HH24:MI'),
-                to_char(v_movie.release_date AT TIME ZONE c_tz, 'DD/MM/YYYY'), v_movie.name;
+                to_char(v_movie.release_date, 'DD/MM/YYYY'), v_movie.title;
         END IF;
 
         -- (b) phòng chiếu & rạp (kiểm tra cả khi DML trực tiếp, không qua procedure)
@@ -116,7 +117,7 @@ BEGIN
 
         -- (a) trùng lịch phòng (bỏ qua suất đã hủy / đã xóa mềm)
         IF NEW.status <> 'cancelled' THEN
-            SELECT s.start_time, s.end_time, m.name AS movie_name INTO v_conflict
+            SELECT s.start_time, s.end_time, m.title AS movie_name INTO v_conflict
             FROM showtime s JOIN movie m ON m.id = s.movie_id
             WHERE s.room_id = NEW.room_id
               AND s.id IS DISTINCT FROM NEW.id

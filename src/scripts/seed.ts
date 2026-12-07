@@ -79,7 +79,7 @@ async function seed() {
     // Movies
     for (const m of ds.movies) {
       await queryRunner.query(
-        `INSERT INTO "movie" (id, created_at, updated_at, name, description, duration, rated, is_active, display_order, languages, release_date, countries, genres, directors, actors, trailer_url, poster_url)
+        `INSERT INTO "movie" (id, created_at, updated_at, title, description, duration, rated, is_active, display_order, languages, release_date, countries, genres, directors, actors, trailer_url, poster_url)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
         [
           m.id,

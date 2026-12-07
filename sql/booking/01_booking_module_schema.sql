@@ -12,7 +12,7 @@
 --   5. public.free_combo_promo    (Chuyên biệt hóa của promotion)
 --   6. public.promotion_combo     (N:M giữa promotion và combo)
 --   7. public.booking
---   8. public.booking_detail      (PK tổ hợp (booking_id, ticket_no), FK -> seat)
+--   8. public.booking_detail      (PK id, UQ (booking_id, ticket_no), FK -> seat(id))
 --   9. public.booking_combo       (PK tổ hợp (booking_id, combo_id))
 --  10. public.payment
 --  11. public.online_payment      (Chuyên biệt hóa của payment)
@@ -181,24 +181,31 @@ CREATE TABLE IF NOT EXISTS public.booking (
         REFERENCES public.promotion(id) ON DELETE RESTRICT
 );
 
--- 2.8 BOOKING_DETAIL (PK tổ hợp (booking_id, ticket_no), tham chiếu SEAT(cinema_id, room_no, row, col))
+-- 2.8 BOOKING_DETAIL (PK id, UQ (booking_id, ticket_no), tham chiếu SEAT(id))
 CREATE TABLE IF NOT EXISTS public.booking_detail (
+    id         UUID DEFAULT public.uuid_generate_v4() NOT NULL,
     booking_id UUID NOT NULL,
-    ticket_no  INTEGER NOT NULL,
+    ticket_no  INTEGER,
+    seat_id    UUID NOT NULL,
+    seat_label VARCHAR(50),
+    seat_type  VARCHAR(50),
     price      NUMERIC(12,2) NOT NULL,
     status     public.booking_detail_status_enum DEFAULT 'active'::public.booking_detail_status_enum NOT NULL,
     qrcode     VARCHAR(255),
-    cinema_id  UUID NOT NULL,
-    room_no    INTEGER NOT NULL,
-    "row"      VARCHAR(5) NOT NULL,
-    col        INTEGER NOT NULL,
     created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
     updated_at TIMESTAMPTZ DEFAULT now() NOT NULL,
     deleted_at TIMESTAMPTZ,
-    CONSTRAINT PK_booking_detail PRIMARY KEY (booking_id, ticket_no),
+    CONSTRAINT PK_booking_detail PRIMARY KEY (id),
+    CONSTRAINT UQ_booking_detail_booking_ticket UNIQUE (booking_id, ticket_no),
     CONSTRAINT FK_booking_detail_booking FOREIGN KEY (booking_id)
         REFERENCES public.booking(id) ON DELETE CASCADE
 );
+
+-- Đồng bộ cột bổ sung nếu bảng booking_detail đã được tạo từ TypeORM migration
+ALTER TABLE public.booking_detail ADD COLUMN IF NOT EXISTS ticket_no INTEGER;
+ALTER TABLE public.booking_detail ADD COLUMN IF NOT EXISTS seat_label VARCHAR(50);
+ALTER TABLE public.booking_detail ADD COLUMN IF NOT EXISTS seat_type VARCHAR(50);
+ALTER TABLE public.booking_detail ADD COLUMN IF NOT EXISTS qrcode VARCHAR(255);
 
 -- 2.9 BOOKING_COMBO (PK tổ hợp (booking_id, combo_id) + thuộc tính dẫn xuất subtotal trong EERD)
 CREATE TABLE IF NOT EXISTS public.booking_combo (
@@ -289,16 +296,10 @@ BEGIN
     END IF;
 
     IF to_regclass('public.seat') IS NOT NULL THEN
-        IF EXISTS (
-            SELECT 1 FROM information_schema.columns
-            WHERE table_schema = 'public' AND table_name = 'seat' AND column_name = 'cinema_id'
-        ) AND EXISTS (
-            SELECT 1 FROM information_schema.columns
-            WHERE table_schema = 'public' AND table_name = 'seat' AND column_name = 'room_no'
-        ) AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_booking_detail_seat') THEN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_booking_detail_seat') THEN
             ALTER TABLE public.booking_detail
-                ADD CONSTRAINT FK_booking_detail_seat FOREIGN KEY (cinema_id, room_no, "row", col)
-                REFERENCES public.seat(cinema_id, room_no, "row", col) ON DELETE RESTRICT;
+                ADD CONSTRAINT FK_booking_detail_seat FOREIGN KEY (seat_id)
+                REFERENCES public.seat(id) ON DELETE RESTRICT;
         END IF;
     END IF;
 END $$;
@@ -389,15 +390,13 @@ ALTER TABLE public.booking ADD CONSTRAINT CK_booking_confirmed_time
 -- 3.5 BOOKING_DETAIL CHECKs
 ALTER TABLE public.booking_detail DROP CONSTRAINT IF EXISTS CK_booking_detail_ticket_no;
 ALTER TABLE public.booking_detail ADD CONSTRAINT CK_booking_detail_ticket_no
-    CHECK (ticket_no > 0);
+    CHECK (ticket_no IS NULL OR ticket_no > 0);
 
 ALTER TABLE public.booking_detail DROP CONSTRAINT IF EXISTS CK_booking_detail_price;
 ALTER TABLE public.booking_detail ADD CONSTRAINT CK_booking_detail_price
     CHECK (price >= 0);
 
 ALTER TABLE public.booking_detail DROP CONSTRAINT IF EXISTS CK_booking_detail_seat_coords;
-ALTER TABLE public.booking_detail ADD CONSTRAINT CK_booking_detail_seat_coords
-    CHECK (room_no > 0 AND "row" ~ '^[A-Z]{1,2}$' AND col > 0);
 
 -- 3.6 BOOKING_COMBO CHECKs
 ALTER TABLE public.booking_combo DROP CONSTRAINT IF EXISTS CK_booking_combo_quantity;
@@ -448,7 +447,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS UQ_booking_code_active
 
 -- Partial Unique Index tương thích Soft Delete cho booking_detail (trả ghế & cho phép đặt lại)
 CREATE UNIQUE INDEX IF NOT EXISTS UQ_booking_detail_booking_seat_active
-    ON public.booking_detail (booking_id, cinema_id, room_no, "row", col)
+    ON public.booking_detail (booking_id, seat_id)
     WHERE deleted_at IS NULL AND status <> 'cancelled'::public.booking_detail_status_enum;
 
 CREATE INDEX IF NOT EXISTS IDX_booking_user_id_active
@@ -458,7 +457,7 @@ CREATE INDEX IF NOT EXISTS IDX_booking_showtime_status_active
     ON public.booking (showtime_id, status) WHERE deleted_at IS NULL;
 
 CREATE INDEX IF NOT EXISTS IDX_booking_detail_seat_active
-    ON public.booking_detail (cinema_id, room_no, "row", col) WHERE deleted_at IS NULL AND status <> 'cancelled'::public.booking_detail_status_enum;
+    ON public.booking_detail (seat_id) WHERE deleted_at IS NULL AND status <> 'cancelled'::public.booking_detail_status_enum;
 
 CREATE INDEX IF NOT EXISTS IDX_booking_combo_active
     ON public.booking_combo (booking_id, combo_id) WHERE deleted_at IS NULL;

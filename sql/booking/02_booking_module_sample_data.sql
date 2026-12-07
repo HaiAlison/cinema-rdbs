@@ -169,34 +169,70 @@ BEGIN
         RAISE EXCEPTION 'Cần ít nhất 3 người dùng đang hoạt động trong public.users.';
     END IF;
 
-    -- Lấy tối đa 3 suất chiếu hợp lệ theo EERD (có cinema_id, room_no)
-    SELECT id, cinema_id, room_no, base_price, start_time INTO v_st1
-    FROM public.showtime
-    WHERE deleted_at IS NULL AND status::TEXT NOT IN ('cancelled', 'ended')
-    ORDER BY start_time DESC LIMIT 1 OFFSET 0;
+    -- Lấy 3 suất chiếu hợp lệ (dùng room_id; suất đầu ưu tiên còn >= 12 ghế trống)
+    SELECT st.id, st.room_id, st.base_price, st.start_time INTO v_st1
+    FROM public.showtime st
+    WHERE st.deleted_at IS NULL
+      AND st.status::TEXT NOT IN ('cancelled', 'ended')
+      AND (
+          SELECT COUNT(*)
+          FROM public.seat s
+          WHERE s.room_id = st.room_id
+            AND s.deleted_at IS NULL
+            AND NOT EXISTS (
+                SELECT 1
+                FROM public.booking_detail bd
+                JOIN public.booking b ON b.id = bd.booking_id
+                WHERE b.showtime_id = st.id
+                  AND bd.seat_id = s.id
+                  AND bd.status <> 'cancelled'
+                  AND bd.deleted_at IS NULL
+                  AND b.deleted_at IS NULL
+                  AND b.status IN ('confirmed', 'pending')
+            )
+      ) >= 12
+    ORDER BY st.start_time DESC LIMIT 1 OFFSET 0;
 
-    SELECT id, cinema_id, room_no, base_price, start_time INTO v_st2
-    FROM public.showtime
-    WHERE deleted_at IS NULL AND status::TEXT NOT IN ('cancelled', 'ended')
-    ORDER BY start_time DESC LIMIT 1 OFFSET 1;
+    SELECT st.id, st.room_id, st.base_price, st.start_time INTO v_st2
+    FROM public.showtime st
+    WHERE st.deleted_at IS NULL
+      AND st.status::TEXT NOT IN ('cancelled', 'ended')
+      AND st.id <> v_st1.id
+    ORDER BY st.start_time DESC LIMIT 1 OFFSET 0;
 
-    SELECT id, cinema_id, room_no, base_price, start_time INTO v_st3
-    FROM public.showtime
-    WHERE deleted_at IS NULL AND status::TEXT NOT IN ('cancelled', 'ended')
-    ORDER BY start_time DESC LIMIT 1 OFFSET 2;
+    SELECT st.id, st.room_id, st.base_price, st.start_time INTO v_st3
+    FROM public.showtime st
+    WHERE st.deleted_at IS NULL
+      AND st.status::TEXT NOT IN ('cancelled', 'ended')
+      AND st.id NOT IN (v_st1.id, v_st2.id)
+    ORDER BY st.start_time DESC LIMIT 1 OFFSET 0;
 
-    IF v_st3.id IS NULL THEN
-        RAISE EXCEPTION 'Cần ít nhất 3 suất chiếu chưa bị hủy hoặc kết thúc để nạp đơn vé mẫu.';
+    IF v_st1.id IS NULL OR v_st2.id IS NULL OR v_st3.id IS NULL THEN
+        RAISE EXCEPTION 'Cần ít nhất 3 suất chiếu chưa bị hủy hoặc kết thúc (và ít nhất 1 suất còn >= 12 ghế trống) để nạp đơn vé mẫu.';
     END IF;
 
-    -- Lấy 12 ghế đầu liên tiếp của phòng suất 1 (khớp thứ tự A1..A10, B1..B2 không hở 1 ghế)
+    -- Lấy 12 ghế trống đầu tiên của phòng suất 1 theo seat_id
     FOR v_rec IN
-        SELECT s.cinema_id, s.room_no, s."row", s.col,
-               (v_st1.base_price + COALESCE(t.surcharge, 0))::NUMERIC(12,2) AS seat_price
+        SELECT s.id AS seat_id,
+               (s."row" || s.col) AS seat_label,
+               st_type.code::TEXT AS seat_type,
+               (v_st1.base_price + COALESCE(st_type.surcharge, 0))::NUMERIC(12,2) AS seat_price
         FROM public.seat s
-        JOIN public.type t ON t.id = s.type_id
-        WHERE s.cinema_id = v_st1.cinema_id AND s.room_no = v_st1.room_no AND s.deleted_at IS NULL
-        ORDER BY s."row" ASC, s.col ASC
+        JOIN public.seat_type st_type ON st_type.id = s.seat_type_id
+        WHERE s.room_id = v_st1.room_id
+          AND s.deleted_at IS NULL
+          AND NOT EXISTS (
+              SELECT 1
+              FROM public.booking_detail bd
+              JOIN public.booking b ON b.id = bd.booking_id
+              WHERE b.showtime_id = v_st1.id
+                AND bd.seat_id = s.id
+                AND bd.status <> 'cancelled'
+                AND bd.deleted_at IS NULL
+                AND b.deleted_at IS NULL
+                AND b.status IN ('confirmed', 'pending')
+          )
+        ORDER BY s."row" ASC, s.col::INT ASC
         LIMIT 12
     LOOP
         IF v_s1 IS NULL THEN v_s1 := v_rec;
@@ -215,26 +251,54 @@ BEGIN
     END LOOP;
 
     IF v_s12 IS NULL THEN
-        RAISE EXCEPTION 'Phòng (% - phòng %) cần tối thiểu 12 ghế để nạp booking_detail mẫu.', v_st1.cinema_id, v_st1.room_no;
+        RAISE EXCEPTION 'Phòng (%) cần tối thiểu 12 ghế trống để nạp booking_detail mẫu.', v_st1.room_id;
     END IF;
 
     -- Mỗi vé phải lấy ghế và giá từ đúng phòng của suất chiếu.
-    SELECT s.cinema_id, s.room_no, s."row", s.col,
-           (v_st2.base_price + COALESCE(t.surcharge, 0))::NUMERIC(12,2) AS seat_price
+    SELECT s.id AS seat_id,
+           (s."row" || s.col) AS seat_label,
+           st_type.code::TEXT AS seat_type,
+           (v_st2.base_price + COALESCE(st_type.surcharge, 0))::NUMERIC(12,2) AS seat_price
     INTO v_s13
     FROM public.seat s
-    JOIN public.type t ON t.id = s.type_id
-    WHERE s.cinema_id = v_st2.cinema_id AND s.room_no = v_st2.room_no AND s.deleted_at IS NULL
-    ORDER BY s."row", s.col
+    JOIN public.seat_type st_type ON st_type.id = s.seat_type_id
+    WHERE s.room_id = v_st2.room_id
+      AND s.deleted_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.booking_detail bd
+          JOIN public.booking b ON b.id = bd.booking_id
+          WHERE b.showtime_id = v_st2.id
+            AND bd.seat_id = s.id
+            AND bd.status <> 'cancelled'
+            AND bd.deleted_at IS NULL
+            AND b.deleted_at IS NULL
+            AND b.status IN ('confirmed', 'pending')
+      )
+    ORDER BY s."row" ASC, s.col::INT ASC
     LIMIT 1;
 
-    SELECT s.cinema_id, s.room_no, s."row", s.col,
-           (v_st3.base_price + COALESCE(t.surcharge, 0))::NUMERIC(12,2) AS seat_price
+    SELECT s.id AS seat_id,
+           (s."row" || s.col) AS seat_label,
+           st_type.code::TEXT AS seat_type,
+           (v_st3.base_price + COALESCE(st_type.surcharge, 0))::NUMERIC(12,2) AS seat_price
     INTO v_s14
     FROM public.seat s
-    JOIN public.type t ON t.id = s.type_id
-    WHERE s.cinema_id = v_st3.cinema_id AND s.room_no = v_st3.room_no AND s.deleted_at IS NULL
-    ORDER BY s."row", s.col
+    JOIN public.seat_type st_type ON st_type.id = s.seat_type_id
+    WHERE s.room_id = v_st3.room_id
+      AND s.deleted_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.booking_detail bd
+          JOIN public.booking b ON b.id = bd.booking_id
+          WHERE b.showtime_id = v_st3.id
+            AND bd.seat_id = s.id
+            AND bd.status <> 'cancelled'
+            AND bd.deleted_at IS NULL
+            AND b.deleted_at IS NULL
+            AND b.status IN ('confirmed', 'pending')
+      )
+    ORDER BY s."row" ASC, s.col::INT ASC
     LIMIT 1;
 
     IF v_s13 IS NULL OR v_s14 IS NULL THEN
@@ -320,25 +384,25 @@ BEGIN
      0.00, 0.00, 0.00, 0.00,
      0, 0, '2026-11-01 08:15:00+07', NULL, v_users[3], v_st1.id, NULL);
 
-    -- Chèn 15 dòng BOOKING_DETAIL với PK tổ hợp (booking_id, ticket_no)
+    -- Chèn 15 dòng BOOKING_DETAIL với id cố định và seat_id khớp seat(id)
     INSERT INTO public.booking_detail (
-        booking_id, ticket_no, price, status, qrcode, cinema_id, room_no, "row", col
+        id, booking_id, ticket_no, seat_id, seat_label, seat_type, price, status, qrcode
     ) VALUES
-    (v_bk_ids[1],  1, v_s1.seat_price,  'active',    'QR-BK2026000001-1', v_s1.cinema_id,  v_s1.room_no,  v_s1."row",  v_s1.col),
-    (v_bk_ids[1],  2, v_s2.seat_price,  'active',    'QR-BK2026000001-2', v_s2.cinema_id,  v_s2.room_no,  v_s2."row",  v_s2.col),
-    (v_bk_ids[2],  1, v_s3.seat_price,  'active',    'QR-BK2026000002-1', v_s3.cinema_id,  v_s3.room_no,  v_s3."row",  v_s3.col),
-    (v_bk_ids[2],  2, v_s4.seat_price,  'active',    'QR-BK2026000002-2', v_s4.cinema_id,  v_s4.room_no,  v_s4."row",  v_s4.col),
-    (v_bk_ids[3],  1, v_s5.seat_price,  'active',    'QR-BK2026000003-1', v_s5.cinema_id,  v_s5.room_no,  v_s5."row",  v_s5.col),
-    (v_bk_ids[3],  2, v_s6.seat_price,  'active',    'QR-BK2026000003-2', v_s6.cinema_id,  v_s6.room_no,  v_s6."row",  v_s6.col),
-    (v_bk_ids[4],  1, v_s7.seat_price,  'active',    'QR-BK2026000004-1', v_s7.cinema_id,  v_s7.room_no,  v_s7."row",  v_s7.col),
-    (v_bk_ids[4],  2, v_s8.seat_price,  'active',    'QR-BK2026000004-2', v_s8.cinema_id,  v_s8.room_no,  v_s8."row",  v_s8.col),
-    (v_bk_ids[5],  1, v_s9.seat_price,  'active',    'QR-BK2026000005-1', v_s9.cinema_id,  v_s9.room_no,  v_s9."row",  v_s9.col),
-    (v_bk_ids[6],  1, v_s10.seat_price, 'used',      'QR-BK2026000006-1', v_s10.cinema_id, v_s10.room_no, v_s10."row", v_s10.col),
-    (v_bk_ids[7],  1, v_s11.seat_price, 'active',    'QR-BK2026000007-1', v_s11.cinema_id, v_s11.room_no, v_s11."row", v_s11.col),
-    (v_bk_ids[8],  1, v_s12.seat_price, 'active',    'QR-BK2026000008-1', v_s12.cinema_id, v_s12.room_no, v_s12."row", v_s12.col),
-    (v_bk_ids[9],  1, v_s13.seat_price, 'cancelled', 'QR-BK2026000009-1', v_s13.cinema_id, v_s13.room_no, v_s13."row", v_s13.col),
-    (v_bk_ids[10], 1, v_s14.seat_price, 'active',    'QR-BK2026000010-1', v_s14.cinema_id, v_s14.room_no, v_s14."row", v_s14.col),
-    (v_bk_ids[11], 1, v_s3.seat_price, 'cancelled', 'QR-BK2026000011-1', v_s3.cinema_id, v_s3.room_no, v_s3."row", v_s3.col);
+    ('55100000-0000-4000-8000-000000000001'::UUID, v_bk_ids[1],  1, v_s1.seat_id,  v_s1.seat_label,  v_s1.seat_type,  v_s1.seat_price,  'active',    'QR-BK2026000001-1'),
+    ('55100000-0000-4000-8000-000000000002'::UUID, v_bk_ids[1],  2, v_s2.seat_id,  v_s2.seat_label,  v_s2.seat_type,  v_s2.seat_price,  'active',    'QR-BK2026000001-2'),
+    ('55100000-0000-4000-8000-000000000003'::UUID, v_bk_ids[2],  1, v_s3.seat_id,  v_s3.seat_label,  v_s3.seat_type,  v_s3.seat_price,  'active',    'QR-BK2026000002-1'),
+    ('55100000-0000-4000-8000-000000000004'::UUID, v_bk_ids[2],  2, v_s4.seat_id,  v_s4.seat_label,  v_s4.seat_type,  v_s4.seat_price,  'active',    'QR-BK2026000002-2'),
+    ('55100000-0000-4000-8000-000000000005'::UUID, v_bk_ids[3],  1, v_s5.seat_id,  v_s5.seat_label,  v_s5.seat_type,  v_s5.seat_price,  'active',    'QR-BK2026000003-1'),
+    ('55100000-0000-4000-8000-000000000006'::UUID, v_bk_ids[3],  2, v_s6.seat_id,  v_s6.seat_label,  v_s6.seat_type,  v_s6.seat_price,  'active',    'QR-BK2026000003-2'),
+    ('55100000-0000-4000-8000-000000000007'::UUID, v_bk_ids[4],  1, v_s7.seat_id,  v_s7.seat_label,  v_s7.seat_type,  v_s7.seat_price,  'active',    'QR-BK2026000004-1'),
+    ('55100000-0000-4000-8000-000000000008'::UUID, v_bk_ids[4],  2, v_s8.seat_id,  v_s8.seat_label,  v_s8.seat_type,  v_s8.seat_price,  'active',    'QR-BK2026000004-2'),
+    ('55100000-0000-4000-8000-000000000009'::UUID, v_bk_ids[5],  1, v_s9.seat_id,  v_s9.seat_label,  v_s9.seat_type,  v_s9.seat_price,  'active',    'QR-BK2026000005-1'),
+    ('55100000-0000-4000-8000-000000000010'::UUID, v_bk_ids[6],  1, v_s10.seat_id, v_s10.seat_label, v_s10.seat_type, v_s10.seat_price, 'used',      'QR-BK2026000006-1'),
+    ('55100000-0000-4000-8000-000000000011'::UUID, v_bk_ids[7],  1, v_s11.seat_id, v_s11.seat_label, v_s11.seat_type, v_s11.seat_price, 'active',    'QR-BK2026000007-1'),
+    ('55100000-0000-4000-8000-000000000012'::UUID, v_bk_ids[8],  1, v_s12.seat_id, v_s12.seat_label, v_s12.seat_type, v_s12.seat_price, 'active',    'QR-BK2026000008-1'),
+    ('55100000-0000-4000-8000-000000000013'::UUID, v_bk_ids[9],  1, v_s13.seat_id, v_s13.seat_label, v_s13.seat_type, v_s13.seat_price, 'cancelled', 'QR-BK2026000009-1'),
+    ('55100000-0000-4000-8000-000000000014'::UUID, v_bk_ids[10], 1, v_s14.seat_id, v_s14.seat_label, v_s14.seat_type, v_s14.seat_price, 'active',    'QR-BK2026000010-1'),
+    ('55100000-0000-4000-8000-000000000015'::UUID, v_bk_ids[11], 1, v_s3.seat_id,  v_s3.seat_label,  v_s3.seat_type,  v_s3.seat_price,  'cancelled', 'QR-BK2026000011-1');
 
     -- Chèn 6 dòng BOOKING_COMBO (>= 5 dòng)
     INSERT INTO public.booking_combo (booking_id, combo_id, quantity, unit_price, subtotal) VALUES

@@ -3,11 +3,10 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  OnModuleInit,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
-import { EUserRole, UserEntity } from '../entities/user.entity';
+import { UserEntity } from '../entities/user.entity';
 import { UserStatus } from './enums/user-status.enum';
 import * as bcrypt from 'bcryptjs';
 import { CreateUserDto } from './dto/create-user.dto';
@@ -24,72 +23,13 @@ import { pagination } from '../utils/common/handle';
 import { PaginationResponse } from 'src/utils/common/interface';
 
 @Injectable()
-export class UsersService implements OnModuleInit {
+export class UsersService {
   private readonly logger = new Logger(UsersService.name);
 
   constructor(
     @InjectRepository(UserEntity)
     private readonly userRepository: Repository<UserEntity>,
   ) {}
-
-  async onModuleInit(): Promise<void> {
-    await this.seedAdminUser();
-  }
-
-  async seedAdminUser(): Promise<void> {
-    const adminEmail = process.env.ADMIN_EMAIL || 'admin@cgv.com';
-    const adminPassword = process.env.ADMIN_PASSWORD || 'string';
-
-    const existingAdmin = await this.userRepository.findOne({
-      where: { email: adminEmail.toLowerCase() },
-      withDeleted: true,
-    });
-
-    if (!existingAdmin) {
-      const salt = await bcrypt.genSalt(10);
-      const hashedPassword = await bcrypt.hash(adminPassword, salt);
-      const admin = this.userRepository.create({
-        code: 'ADMIN',
-        name: 'Nguyen Van Admin',
-        email: adminEmail.toLowerCase(),
-        password: hashedPassword,
-        role: EUserRole.ADMIN,
-        is_active: true,
-        phone: '0123456789',
-        province: 'Hà Nội',
-        salt,
-      });
-
-      await this.userRepository.save(admin);
-      this.logger.log(`Seeded default admin user: ${adminEmail}`);
-    }
-
-    // Seed default employee account for testing/demo if not present
-    const empEmail = 'giang.do@tmc.com.vn';
-    const existingEmp = await this.userRepository.findOne({
-      where: { email: empEmail },
-      withDeleted: true,
-    });
-
-    if (!existingEmp) {
-      const salt = await bcrypt.genSalt(10);
-      const hashedPassword = await bcrypt.hash('admin123', salt);
-      const empUser = this.userRepository.create({
-        code: 'STAFF-01',
-        name: 'Giang Do',
-        email: empEmail,
-        password: hashedPassword,
-        role: EUserRole.STAFF,
-        is_active: true,
-        phone: '0123456789',
-        province: 'Hà Nội',
-        salt
-      });
-
-      await this.userRepository.save(empUser);
-      this.logger.log(`Seeded default test employee user: ${empEmail}`);
-    }
-  }
 
   async create(dto: CreateUserDto): Promise<UserResponseDto> {
     const normalizedEmail = dto.email.toLowerCase().trim();

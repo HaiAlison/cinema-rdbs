@@ -41,20 +41,21 @@ CREATE OR REPLACE FUNCTION fn_check_showtime_input(
 RETURNS VOID
 LANGUAGE plpgsql STABLE AS $$
 DECLARE
-    v_movie_name TEXT;
-    v_duration   INT;
-    v_active     BOOLEAN;
+    v_movie_name   TEXT;
+    v_duration     INT;
+    v_movie_status TEXT;
 BEGIN
     IF p_movie_id IS NULL THEN
         RAISE EXCEPTION 'Lỗi nhập liệu: Phải chọn phim cho suất chiếu!';
     END IF;
-    SELECT name, duration, is_active INTO v_movie_name, v_duration, v_active
+    SELECT title, duration_minutes, status::TEXT INTO v_movie_name, v_duration, v_movie_status
     FROM movie WHERE id = p_movie_id AND deleted_at IS NULL;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Lỗi ràng buộc: Phim có id "%" không tồn tại hoặc đã bị xóa!', p_movie_id;
     END IF;
-    IF v_active IS NOT TRUE THEN      -- is_active NULL cũng bị coi là ngừng hoạt động
-        RAISE EXCEPTION 'Lỗi nghiệp vụ: Phim "%" đang ngừng hoạt động, không thể xếp suất chiếu!', v_movie_name;
+    IF v_movie_status NOT IN ('coming_soon', 'now_showing') THEN
+        RAISE EXCEPTION 'Lỗi nghiệp vụ: Phim "%" đang ở trạng thái "%" (ngừng/đã kết thúc chiếu), không thể xếp suất chiếu!',
+            v_movie_name, v_movie_status;
     END IF;
 
     IF p_room_id IS NULL THEN
@@ -137,7 +138,7 @@ BEGIN
                                     p_language, p_subtitle_type, p_base_price);
 
     IF v_end IS NULL THEN
-        SELECT duration INTO v_duration FROM movie WHERE id = p_movie_id AND deleted_at IS NULL;
+        SELECT duration_minutes INTO v_duration FROM movie WHERE id = p_movie_id AND deleted_at IS NULL;
         v_end := p_start_time + v_duration * INTERVAL '1 minute';
     END IF;
 
@@ -282,7 +283,7 @@ RETURNS TABLE (
     language TEXT, subtitle_type TEXT, status TEXT, base_price NUMERIC,
     available_seats INT, is_active BOOLEAN)
 LANGUAGE sql STABLE AS $$
-    SELECT s.id, m.id, m.name::TEXT, c.id, c.name::TEXT, r.id, r.name::TEXT,
+    SELECT s.id, m.id, m.title::TEXT, c.id, c.name::TEXT, r.id, r.name::TEXT,
            s.start_time, s.end_time, s.language::TEXT, s.subtitle_type::TEXT,
            s.status::TEXT, s.base_price, s.available_seats, s.is_active
     FROM showtime s
@@ -291,7 +292,7 @@ LANGUAGE sql STABLE AS $$
     JOIN cinema c ON c.id = r.cinema_id
     WHERE s.deleted_at IS NULL AND m.deleted_at IS NULL
       AND r.deleted_at IS NULL AND c.deleted_at IS NULL
-      AND (p_keyword   IS NULL OR m.name ILIKE '%' || p_keyword || '%' OR c.name ILIKE '%' || p_keyword || '%')
+      AND (p_keyword   IS NULL OR m.title ILIKE '%' || p_keyword || '%' OR c.name ILIKE '%' || p_keyword || '%')
       AND (p_cinema_id IS NULL OR c.id = p_cinema_id)
       AND (p_room_id   IS NULL OR r.id = p_room_id)
       AND (p_from      IS NULL OR s.start_time >= p_from)
@@ -315,7 +316,7 @@ CREATE OR REPLACE FUNCTION sp_stat_showtimes_by_movie(
 RETURNS TABLE (movie_id UUID, movie_name TEXT, total_showtimes BIGINT, tickets_sold BIGINT,
                revenue NUMERIC, first_show TIMESTAMPTZ)
 LANGUAGE sql STABLE AS $$
-    SELECT m.id, m.name::TEXT,
+    SELECT m.id, m.title::TEXT,
            COUNT(DISTINCT s.id),
            COUNT(bd.id),
            COALESCE(SUM(bd.price), 0),
@@ -331,7 +332,7 @@ LANGUAGE sql STABLE AS $$
       AND (p_from      IS NULL OR s.start_time >= p_from)
       AND (p_to        IS NULL OR s.start_time <  p_to)
       AND (p_cinema_id IS NULL OR c.id = p_cinema_id)
-    GROUP BY m.id, m.name
+    GROUP BY m.id, m.title
     HAVING COUNT(DISTINCT s.id) >= COALESCE(p_min_showtimes, 1)
        AND COALESCE(SUM(bd.price), 0) >= COALESCE(p_min_revenue, 0)
     ORDER BY 5 DESC, 2;

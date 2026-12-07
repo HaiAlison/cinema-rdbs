@@ -16,8 +16,7 @@ SET client_encoding = 'UTF8';
 
 -- =============================================================================
 -- MỤC 2.2.1a: TRIGGER CHỐNG ĐẶT TRÙNG GHẾ TRÊN PUBLIC.BOOKING_DETAIL
--- DML tác động: INSERT hoặc UPDATE OF (cinema_id, room_no, row, col, booking_id,
---               status, deleted_at)
+-- DML tác động: INSERT hoặc UPDATE OF (seat_id, booking_id, status, deleted_at)
 -- =============================================================================
 CREATE OR REPLACE FUNCTION public.fn_trg_prevent_seat_double_booking()
 RETURNS TRIGGER AS $$
@@ -26,10 +25,11 @@ DECLARE
     v_booking_status public.booking_status_enum;
     v_current_booking_code VARCHAR(50);
     v_expire_at TIMESTAMPTZ;
-    v_showtime_cinema_id UUID;
-    v_showtime_room_no INT;
+    v_showtime_room_id UUID;
     v_showtime_status VARCHAR(30);
-    v_seat_exists BOOLEAN := FALSE;
+    v_seat_room_id UUID;
+    v_seat_row VARCHAR(10);
+    v_seat_col VARCHAR(10);
     v_conflict_booking_code VARCHAR(50);
     v_room_capacity INT := 0;
     v_booked_in_showtime INT := 0;
@@ -37,6 +37,10 @@ DECLARE
 BEGIN
     IF NEW.status = 'cancelled' OR NEW.deleted_at IS NOT NULL THEN
         RETURN NEW;
+    END IF;
+
+    IF NEW.seat_id IS NULL THEN
+        RAISE EXCEPTION 'Lỗi nhập liệu: Mã ghế (seat_id) không được để trống!';
     END IF;
 
     -- Khóa đơn trước rồi mới đọc suất chiếu để dùng đúng showtime_id sau khi chờ khóa.
@@ -50,8 +54,8 @@ BEGIN
         RAISE EXCEPTION 'Không tìm thấy: Đơn đặt vé ID "%" không tồn tại hoặc đã bị xóa!', NEW.booking_id;
     END IF;
 
-    SELECT st.cinema_id, st.room_no, st.status::TEXT
-    INTO v_showtime_cinema_id, v_showtime_room_no, v_showtime_status
+    SELECT st.room_id, st.status::TEXT
+    INTO v_showtime_room_id, v_showtime_status
     FROM public.showtime st
     WHERE st.id = v_showtime_id AND st.deleted_at IS NULL;
 
@@ -74,46 +78,37 @@ BEGIN
             v_current_booking_code, v_expire_at;
     END IF;
 
-    -- 2. Khóa đồng thời theo đúng từng (showtime_id, cinema_id, room_no, row, col)
+    -- 2. Khóa đồng thời theo đúng từng (showtime_id, seat_id)
     --    Tránh xung đột giữa các suất chiếu khác nhau dùng chung một phòng/ghế vật lý
     v_lock_acquired := pg_try_advisory_xact_lock(
-        hashtextextended(
-            v_showtime_id::TEXT || '|' || NEW.cinema_id::TEXT || '|' ||
-            NEW.room_no::TEXT || '|' || upper(trim(NEW."row")) || '|' || NEW.col::TEXT,
-            0
-        )
+        hashtextextended(v_showtime_id::TEXT || '|' || NEW.seat_id::TEXT, 0)
     );
 
     IF NOT v_lock_acquired THEN
-        RAISE EXCEPTION 'GHẾ ĐANG BỊ KHÓA (CONCURRENCY LOCK): Ghế %-% (rạp %, phòng %) đang được khách hàng khác xử lý trong giao dịch đồng thời, vui lòng chọn ghế khác!',
-            NEW."row", NEW.col, NEW.cinema_id, NEW.room_no;
+        RAISE EXCEPTION 'GHẾ ĐANG BỊ KHÓA (CONCURRENCY LOCK): Ghế (seat_id=%) đang được khách hàng khác xử lý trong giao dịch đồng thời, vui lòng chọn ghế khác!',
+            NEW.seat_id;
     END IF;
 
-    -- 3. Kiểm tra ghế tồn tại trong đúng phòng chiếu & rạp của suất chiếu
-    SELECT EXISTS (
-        SELECT 1
-        FROM public.seat s
-        JOIN public.room r ON s.cinema_id = r.cinema_id AND s.room_no = r.room_no
-        JOIN public.cinema c ON r.cinema_id = c.id
-        WHERE s.cinema_id = NEW.cinema_id
-          AND s.room_no = NEW.room_no
-          AND s."row" = NEW."row"
-          AND s.col = NEW.col
-          AND s.deleted_at IS NULL
-          AND r.deleted_at IS NULL
-          AND r.status::TEXT = 'active'
-          AND c.deleted_at IS NULL
-          AND c.is_active = TRUE
-    ) INTO v_seat_exists;
+    -- 3. Kiểm tra ghế tồn tại trong phòng & rạp đang hoạt động
+    SELECT s.room_id, s."row", s.col
+    INTO v_seat_room_id, v_seat_row, v_seat_col
+    FROM public.seat s
+    JOIN public.room r ON s.room_id = r.id
+    JOIN public.cinema c ON r.cinema_id = c.id
+    WHERE s.id = NEW.seat_id
+      AND s.deleted_at IS NULL
+      AND r.deleted_at IS NULL
+      AND c.deleted_at IS NULL
+      AND c.is_active = TRUE;
 
-    IF NOT v_seat_exists THEN
-        RAISE EXCEPTION 'Không tìm thấy: Ghế %-% tại (cinema_id=%, room_no=%) không tồn tại hoặc phòng/rạp đang ngưng hoạt động!',
-            NEW."row", NEW.col, NEW.cinema_id, NEW.room_no;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Không tìm thấy: Ghế (seat_id=%) không tồn tại hoặc phòng/rạp đang ngưng hoạt động!',
+            NEW.seat_id;
     END IF;
 
-    IF NEW.cinema_id <> v_showtime_cinema_id OR NEW.room_no <> v_showtime_room_no THEN
-        RAISE EXCEPTION 'SAI PHÒNG CHIẾU: Ghế %-% (cinema=%, room=%) không thuộc phòng chiếu của suất chiếu đơn "%" (cinema=%, room=%)!',
-            NEW."row", NEW.col, NEW.cinema_id, NEW.room_no, v_current_booking_code, v_showtime_cinema_id, v_showtime_room_no;
+    IF v_seat_room_id <> v_showtime_room_id THEN
+        RAISE EXCEPTION 'SAI PHÒNG CHIẾU: Ghế %-% (room_id=%) không thuộc phòng chiếu của suất chiếu đơn "%" (room_id=%)!',
+            v_seat_row, v_seat_col, v_seat_room_id, v_current_booking_code, v_showtime_room_id;
     END IF;
 
     -- 4. Chống đặt trùng ghế trong cùng suất chiếu với đơn khác đang có hiệu lực
@@ -122,10 +117,7 @@ BEGIN
     FROM public.booking_detail bd
     JOIN public.booking b ON bd.booking_id = b.id
     WHERE b.showtime_id = v_showtime_id
-      AND bd.cinema_id = NEW.cinema_id
-      AND bd.room_no = NEW.room_no
-      AND bd."row" = NEW."row"
-      AND bd.col = NEW.col
+      AND bd.seat_id = NEW.seat_id
       AND bd.status <> 'cancelled'
       AND bd.deleted_at IS NULL
       AND b.deleted_at IS NULL
@@ -138,14 +130,13 @@ BEGIN
 
     IF v_conflict_booking_code IS NOT NULL THEN
         RAISE EXCEPTION 'XUNG ĐỘT GHẾ: Ghế %-% trong suất chiếu này đã được đặt hoặc đang giữ chỗ bởi đơn vé "%"!',
-            NEW."row", NEW.col, v_conflict_booking_code;
+            v_seat_row, v_seat_col, v_conflict_booking_code;
     END IF;
 
     -- 5. Kiểm tra sức chứa vật lý phòng chiếu
     SELECT COUNT(*) INTO v_room_capacity
     FROM public.seat
-    WHERE cinema_id = v_showtime_cinema_id
-      AND room_no = v_showtime_room_no
+    WHERE room_id = v_showtime_room_id
       AND deleted_at IS NULL;
 
     SELECT COUNT(*) INTO v_booked_in_showtime
@@ -155,7 +146,7 @@ BEGIN
       AND bd.status <> 'cancelled'
       AND bd.deleted_at IS NULL
       AND b.deleted_at IS NULL
-      AND NOT (bd.booking_id = NEW.booking_id AND bd.ticket_no = NEW.ticket_no)
+      AND bd.id IS DISTINCT FROM NEW.id
       AND (
           b.status = 'confirmed'
           OR (b.status = 'pending' AND (b.expire_at IS NULL OR b.expire_at > now()))
@@ -172,7 +163,7 @@ $$ LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS TRG_prevent_seat_double_booking ON public.booking_detail;
 CREATE TRIGGER TRG_prevent_seat_double_booking
-BEFORE INSERT OR UPDATE OF cinema_id, room_no, "row", col, booking_id, status, deleted_at
+BEFORE INSERT OR UPDATE OF seat_id, booking_id, status, deleted_at
 ON public.booking_detail
 FOR EACH ROW
 EXECUTE FUNCTION public.fn_trg_prevent_seat_double_booking();
@@ -188,8 +179,7 @@ RETURNS TRIGGER AS $$
 DECLARE
     v_is_now_active BOOLEAN;
     v_was_active BOOLEAN;
-    v_showtime_cinema_id UUID;
-    v_showtime_room_no INT;
+    v_showtime_room_id UUID;
     v_showtime_status VARCHAR(30);
     v_ticket RECORD;
     v_conflict_code VARCHAR(50);
@@ -220,8 +210,8 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    SELECT cinema_id, room_no, status::TEXT
-    INTO v_showtime_cinema_id, v_showtime_room_no, v_showtime_status
+    SELECT room_id, status::TEXT
+    INTO v_showtime_room_id, v_showtime_status
     FROM public.showtime
     WHERE id = NEW.showtime_id AND deleted_at IS NULL;
 
@@ -230,23 +220,20 @@ BEGIN
     END IF;
 
     FOR v_ticket IN
-        SELECT ticket_no, cinema_id, room_no, "row", col
-        FROM public.booking_detail
-        WHERE booking_id = NEW.id
-          AND status <> 'cancelled'
-          AND deleted_at IS NULL
+        SELECT bd.ticket_no, bd.seat_id, s.room_id, s."row", s.col
+        FROM public.booking_detail bd
+        JOIN public.seat s ON s.id = bd.seat_id
+        WHERE bd.booking_id = NEW.id
+          AND bd.status <> 'cancelled'
+          AND bd.deleted_at IS NULL
     LOOP
-        IF v_ticket.cinema_id <> v_showtime_cinema_id OR v_ticket.room_no <> v_showtime_room_no THEN
+        IF v_ticket.room_id <> v_showtime_room_id THEN
             RAISE EXCEPTION 'SAI PHÒNG CHIẾU: Vé số % (ghế %-%) không khớp với phòng của suất chiếu mới!',
                 v_ticket.ticket_no, v_ticket."row", v_ticket.col;
         END IF;
 
         v_lock_ok := pg_try_advisory_xact_lock(
-            hashtextextended(
-                NEW.showtime_id::TEXT || '|' || v_ticket.cinema_id::TEXT || '|' ||
-                v_ticket.room_no::TEXT || '|' || upper(trim(v_ticket."row")) || '|' || v_ticket.col::TEXT,
-                0
-            )
+            hashtextextended(NEW.showtime_id::TEXT || '|' || v_ticket.seat_id::TEXT, 0)
         );
         IF NOT v_lock_ok THEN
             RAISE EXCEPTION 'GHẾ ĐANG BỊ KHÓA (CONCURRENCY LOCK): Ghế %-% đang được giao dịch khác giữ!',
@@ -257,10 +244,7 @@ BEGIN
         FROM public.booking_detail bd
         JOIN public.booking b ON bd.booking_id = b.id
         WHERE b.showtime_id = NEW.showtime_id
-          AND bd.cinema_id = v_ticket.cinema_id
-          AND bd.room_no = v_ticket.room_no
-          AND bd."row" = v_ticket."row"
-          AND bd.col = v_ticket.col
+          AND bd.seat_id = v_ticket.seat_id
           AND bd.status <> 'cancelled'
           AND bd.deleted_at IS NULL
           AND b.deleted_at IS NULL
@@ -333,7 +317,7 @@ BEGIN
         RETURN NULL;
     END IF;
 
-    SELECT id, cinema_id, room_no INTO v_showtime
+    SELECT id, room_id INTO v_showtime
     FROM public.showtime
     WHERE id = v_booking.showtime_id AND deleted_at IS NULL;
 
@@ -342,11 +326,13 @@ BEGIN
     END IF;
 
     FOR v_row_rec IN
-        SELECT DISTINCT "row"
-        FROM public.booking_detail
-        WHERE booking_id = v_booking.id
-          AND status <> 'cancelled'
-          AND deleted_at IS NULL
+        SELECT DISTINCT s."row"
+        FROM public.booking_detail bd
+        JOIN public.seat s ON s.id = bd.seat_id
+        WHERE bd.booking_id = v_booking.id
+          AND bd.status <> 'cancelled'
+          AND bd.deleted_at IS NULL
+          AND s.deleted_at IS NULL
     LOOP
         -- Hai giao dịch chọn ghế khác nhau vẫn có thể cùng tạo ra một ghế lẻ trên hàng này.
         IF NOT pg_try_advisory_xact_lock(
@@ -363,16 +349,13 @@ BEGIN
 
         FOR v_seat_rec IN
             SELECT
-                s.col,
+                s.col::INT AS col_num,
                 EXISTS (
                     SELECT 1
                     FROM public.booking_detail bd
                     JOIN public.booking b ON bd.booking_id = b.id
                     WHERE b.showtime_id = v_showtime.id
-                      AND bd.cinema_id = s.cinema_id
-                      AND bd.room_no = s.room_no
-                      AND bd."row" = s."row"
-                      AND bd.col = s.col
+                      AND bd.seat_id = s.id
                       AND bd.status <> 'cancelled'
                       AND bd.deleted_at IS NULL
                       AND b.deleted_at IS NULL
@@ -385,22 +368,18 @@ BEGIN
                     SELECT 1
                     FROM public.booking_detail bd2
                     WHERE bd2.booking_id = v_booking.id
-                      AND bd2.cinema_id = s.cinema_id
-                      AND bd2.room_no = s.room_no
-                      AND bd2."row" = s."row"
-                      AND bd2.col = s.col
+                      AND bd2.seat_id = s.id
                       AND bd2.status <> 'cancelled'
                       AND bd2.deleted_at IS NULL
                 ) AS is_this_booking
             FROM public.seat s
-            WHERE s.cinema_id = v_showtime.cinema_id
-              AND s.room_no = v_showtime.room_no
+            WHERE s.room_id = v_showtime.room_id
               AND s."row" = v_row_rec."row"
               AND s.deleted_at IS NULL
-            ORDER BY s.col ASC
+            ORDER BY s.col::INT ASC
         LOOP
             -- Cột bị ngắt đánh dấu lối đi hoặc chỗ không còn ghế.
-            IF v_seat_rec.col > v_prev_col + 1 THEN
+            IF v_prev_col IS NOT NULL AND v_seat_rec.col_num > v_prev_col + 1 THEN
                 IF v_empty_run = 1 AND v_prev_was_this_booking THEN
                     RAISE EXCEPTION 'VI PHẠM QUY TẮC KHÔNG ĐỂ TRỐNG 1 GHẾ LẺ: Ghế %-% bị bỏ trống sát lối đi!',
                         v_row_rec."row", v_empty_col;
@@ -408,11 +387,11 @@ BEGIN
                 v_empty_run := 0;
                 v_prev_was_this_booking := FALSE;
             END IF;
-            v_prev_col := v_seat_rec.col;
+            v_prev_col := v_seat_rec.col_num;
 
             IF NOT v_seat_rec.is_occupied THEN
                 v_empty_run := v_empty_run + 1;
-                v_empty_col := v_seat_rec.col;
+                v_empty_col := v_seat_rec.col_num;
             ELSE
                 IF v_empty_run = 1 AND (v_seat_rec.is_this_booking OR v_prev_was_this_booking) THEN
                     RAISE EXCEPTION 'VI PHẠM QUY TẮC KHÔNG ĐỂ TRỐNG 1 GHẾ LẺ: Việc chọn ghế ở hàng "%" để lại đúng 1 ghế trống lẻ (ghế %-%). Vui lòng chọn ghế liền kề!',
@@ -435,7 +414,7 @@ $$ LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS TRG_check_single_seat_gap_detail ON public.booking_detail;
 CREATE CONSTRAINT TRIGGER TRG_check_single_seat_gap_detail
-AFTER INSERT OR UPDATE OF cinema_id, room_no, "row", col, booking_id, status, deleted_at
+AFTER INSERT OR UPDATE OF seat_id, booking_id, status, deleted_at
 ON public.booking_detail
 DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW
