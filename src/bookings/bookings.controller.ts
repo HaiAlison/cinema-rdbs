@@ -233,4 +233,15 @@ export class BookingsController {
       query.tolerance ?? 0.01,
     );
   }
+
+  // Khai báo sau các route tĩnh (showtime-revenue, function/...) để ':id' không nuốt chúng.
+  @Public()
+  @Get(':id')
+  @ApiOperation({
+    summary:
+      'Chi tiết một đơn đặt vé: thông tin đơn, vé (booking_detail), combo và các lần thanh toán',
+  })
+  async getBookingDetail(@Param('id', ParseUUIDPipe) id: string) {
+    return this.bookingsService.getBookingDetail(id);
+  }
 }

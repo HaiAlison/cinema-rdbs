@@ -58,50 +58,157 @@ export class UsersService {
     return await this.userRepository.save(user);
   }
 
-  async findAll(params: ListUsersDto): Promise<PaginationResponse<UserResponseDto>> {
+  /**
+   * Danh sách tài khoản kèm thẻ hội viên và thống kê đơn đã thanh toán.
+   * Chỉ chọn cột an toàn: không bao giờ trả password / salt / refresh_token_hash.
+   */
+  async findAll(params: ListUsersDto): Promise<PaginationResponse<any>> {
+    const page = Math.max(1, Number(params.offset) || DEFAULT_PAGE_NUMBER);
+    const limit = Math.min(100, Math.max(1, Number(params.limit) || DEFAULT_LIMIT_NUMBER));
 
-    const qb = this.userRepository.createQueryBuilder('user');
-    qb.where('user.deleted_at IS NULL');
+    const where: string[] = ['u.deleted_at IS NULL'];
+    const args: unknown[] = [];
+    const arg = (value: unknown) => {
+      args.push(value);
+      return `$${args.length}`;
+    };
 
     if (params.search_string) {
-      qb.andWhere(
-        '(LOWER(user.name) LIKE :q OR LOWER(user.email) LIKE :q)',
-        { q: params.search_string },
+      const q = arg(params.search_string);
+      where.push(
+        `(LOWER(u.name) LIKE ${q} OR LOWER(u.email) LIKE ${q} OR u.phone LIKE ${q} OR LOWER(u.code) LIKE ${q})`,
       );
     }
+    if (params.role) where.push(`u.role::TEXT = ${arg(params.role)}`);
+    if (typeof params.is_active === 'boolean') where.push(`u.is_active = ${arg(params.is_active)}`);
+    if (params.tier) where.push(`m.tier::TEXT = ${arg(params.tier)}`);
+    if (params.province) where.push(`u.province ILIKE ${arg(`%${params.province.trim()}%`)}`);
 
-    if (params.role) {
-      qb.andWhere('user.role = :role', { role: params.role });
-    }
+    const sortColumn: Record<string, string> = {
+      name: 'u.name',
+      created_at: 'u.created_at',
+      cgv_points: 'COALESCE(m.cgv_points, 0)',
+      total_spent: 'COALESCE(st.total_spent, 0)',
+      last_booking_at: 'st.last_booking_at',
+    };
+    const orderBy = sortColumn[params.sort_by ?? 'created_at'] ?? 'u.created_at';
+    const orderDir = params.sort_dir === 'ASC' ? 'ASC' : 'DESC';
 
-    if (params.is_active) {
-      qb.andWhere('user.is_active = :is_active', { is_active: params.is_active });
-    }
+    const from = `
+      FROM public.users u
+      LEFT JOIN public.membership m ON m.user_id = u.id AND m.deleted_at IS NULL
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*)::INT AS confirmed_bookings,
+               COALESCE(SUM(b.final_amount), 0) AS total_spent,
+               MAX(b.booking_time) AS last_booking_at
+        FROM public.booking b
+        WHERE b.user_id = u.id AND b.status = 'confirmed' AND b.deleted_at IS NULL
+      ) st ON TRUE
+      WHERE ${where.join(' AND ')}`;
 
-    qb.orderBy('user.id', 'ASC');
-
-    const paginated = await pagination<UserEntity>(qb, {
-      limit: params.limit,
-      offset: params.offset,
-    });
-
-    const data = paginated.results;
-
+    const [{ total }] = await this.userRepository.query(
+      `SELECT COUNT(*)::INT AS total ${from}`,
+      args,
+    );
+    const results = await this.userRepository.query(
+      `SELECT u.id, u.code, u.name, u.email, u.phone, u.dob, u.province, u.sex, u.avatar,
+              u.role::TEXT AS role, u.is_active, u.last_login, u.created_at, u.updated_at,
+              m.id AS membership_id, m.member_code, m.tier::TEXT AS tier,
+              COALESCE(m.cgv_points, 0) AS cgv_points,
+              COALESCE(m.total_points_earned, 0) AS total_points_earned,
+              m.tier_expiry_date,
+              COALESCE(st.confirmed_bookings, 0) AS confirmed_bookings,
+              COALESCE(st.total_spent, 0) AS total_spent,
+              st.last_booking_at
+       ${from}
+       ORDER BY ${orderBy} ${orderDir} NULLS LAST, u.id
+       LIMIT ${limit} OFFSET ${(page - 1) * limit}`,
+      args,
+    );
     return {
-      results: data,
-      totalItems: paginated.totalItems,
-      offset: paginated.offset,
-      limit: paginated.limit,
-      totalPages: paginated.totalPages,
+      results,
+      totalItems: total,
+      offset: page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
     };
   }
 
-  async getById(id: string): Promise<UserResponseDto> {
-    const user = await this.userRepository.findOne({ where: { id } });
-    if (!user) {
-      throw new NotFoundException(`User with ID ${id} not found`);
-    }
+  private async selectSafeUser(id: string) {
+    const [user] = await this.userRepository.query(
+      `SELECT u.id, u.code, u.name, u.email, u.phone, u.dob, u.province, u.sex, u.avatar,
+              u.role::TEXT AS role, u.is_active, u.last_login, u.created_at, u.updated_at
+       FROM public.users u
+       WHERE u.id::TEXT = $1 AND u.deleted_at IS NULL`,
+      [id],
+    );
+    if (!user) throw new NotFoundException(`User with ID ${id} not found`);
     return user;
+  }
+
+  async getById(id: string): Promise<UserResponseDto> {
+    return this.selectSafeUser(id);
+  }
+
+  /**
+   * Hồ sơ khách hàng: thông tin tài khoản, thẻ hội viên, thống kê đơn theo trạng thái,
+   * % voucher (fn_calculate_user_loyalty_voucher) và 20 giao dịch điểm gần nhất.
+   */
+  async getOverview(id: string) {
+    const user = await this.selectSafeUser(id);
+    const [memberships, stats, pointTransactions, voucher] = await Promise.all([
+      this.userRepository.query(
+        `SELECT id, member_code, tier::TEXT AS tier, cgv_points, total_points_earned,
+                tier_expiry_date, is_active, created_at
+         FROM public.membership WHERE user_id = $1::uuid AND deleted_at IS NULL`,
+        [id],
+      ),
+      this.userRepository.query(
+        `SELECT status::TEXT AS status, COUNT(*)::INT AS count,
+                COALESCE(SUM(final_amount), 0) AS amount, MAX(booking_time) AS last_at
+         FROM public.booking
+         WHERE user_id = $1::uuid AND deleted_at IS NULL
+         GROUP BY status`,
+        [id],
+      ),
+      this.userRepository.query(
+        `SELECT pt.id, pt.type::TEXT AS type, pt.points, pt.balance_after, pt.reference_id,
+                pt.note, pt.expire_at, pt.created_at
+         FROM public.point_transaction pt
+         JOIN public.membership m ON m.id = pt.membership_id
+         WHERE m.user_id = $1::uuid AND pt.deleted_at IS NULL
+         ORDER BY pt.created_at DESC
+         LIMIT 20`,
+        [id],
+      ),
+      this.userRepository
+        .query(`SELECT fn_calculate_user_loyalty_voucher($1::uuid) AS pct`, [id])
+        .then((rows: Array<{ pct: string | null }>) => Number(rows[0]?.pct ?? 0))
+        .catch(() => null),
+    ]);
+
+    type StatusRow = { status: string; count: number; amount: string; last_at: string | null };
+    const rows = stats as StatusRow[];
+    const byStatus: Record<string, { count: number; amount: string; last_at: string | null }> =
+      {};
+    for (const row of rows) {
+      byStatus[row.status] = { count: row.count, amount: row.amount, last_at: row.last_at };
+    }
+    const confirmed = byStatus['confirmed'];
+
+    return {
+      ...user,
+      membership: memberships[0] ?? null,
+      stats: {
+        total_bookings: rows.reduce((sum, row) => sum + row.count, 0),
+        confirmed_bookings: confirmed?.count ?? 0,
+        total_spent: confirmed?.amount ?? '0',
+        last_booking_at: confirmed?.last_at ?? null,
+        by_status: byStatus,
+      },
+      loyalty_voucher_percent: voucher,
+      point_transactions: pointTransactions,
+    };
   }
 
   async update(id: string, dto: UpdateUserDto): Promise<UserResponseDto> {
@@ -195,7 +302,8 @@ export class UsersService {
           dto.phone,
           dto.dob || null,
           dto.province,
-          dto.password,
+          // sp_insert_user lưu nguyên giá trị; băm trước để đăng nhập (bcrypt.compare) hoạt động.
+          await bcrypt.hash(dto.password, 10),
           dto.role || 'customer',
         ],
       );

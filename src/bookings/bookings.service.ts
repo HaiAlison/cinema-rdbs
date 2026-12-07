@@ -655,4 +655,82 @@ export class BookingsService {
       this.handleDatabaseError('fn_reconcile_daily_booking_payments', error);
     }
   }
+
+  // ===========================================================================
+  // CHI TIẾT MỘT ĐƠN: thông tin đơn + vé (booking_detail) + combo + thanh toán
+  // ===========================================================================
+
+  async getBookingDetail(id: string) {
+    try {
+      const manager = this.bookingRepository.manager;
+      const [booking] = await manager.query(
+        `SELECT b.id, b.booking_code, b.user_id,
+                u.name AS customer_name, u.email AS customer_email, u.phone AS customer_phone,
+                b.showtime_id, st.start_time AS show_time, st.end_time AS show_end_time,
+                st.language, st.subtitle_type::TEXT AS subtitle_type,
+                m.id AS movie_id, m.title AS movie_title, m.age_rating, m.poster_url,
+                m.duration_minutes,
+                r.name AS room_name, r.room_type::TEXT AS room_type,
+                c.name AS cinema_name, c.address AS cinema_address,
+                b.promotion_id, p.code AS promotion_code, p.name AS promotion_name,
+                b.invoice_receiver_id, b.booking_time,
+                b.ticket_total, b.combo_total, b.discount_amount, b.final_amount,
+                b.points_used, b.points_earned, b.status::TEXT AS status,
+                b.expire_at, b.confirmed_at, b.created_at, b.updated_at
+         FROM public.booking b
+         JOIN public.users u ON u.id = b.user_id
+         JOIN public.showtime st ON st.id = b.showtime_id
+         JOIN public.movie m ON m.id = st.movie_id
+         JOIN public.room r ON r.id = st.room_id
+         JOIN public.cinema c ON c.id = r.cinema_id
+         LEFT JOIN public.promotion p ON p.id = b.promotion_id
+         WHERE b.id = $1::uuid AND b.deleted_at IS NULL`,
+        [id],
+      );
+      if (!booking) {
+        throw new NotFoundException(
+          `Không tìm thấy: Đơn đặt vé với ID "${id}" không tồn tại hoặc đã bị xóa!`,
+        );
+      }
+
+      const [tickets, combos, payments] = await Promise.all([
+        manager.query(
+          `SELECT bd.id, bd.ticket_no, bd.seat_id,
+                  COALESCE(bd.seat_label, s."row" || s.col::TEXT) AS seat_label,
+                  bd.seat_type, bd.price, bd.status::TEXT AS status, bd.qrcode
+           FROM public.booking_detail bd
+           LEFT JOIN public.seat s ON s.id = bd.seat_id
+           WHERE bd.booking_id = $1::uuid AND bd.deleted_at IS NULL
+           ORDER BY bd.ticket_no NULLS LAST, bd.created_at`,
+          [id],
+        ),
+        manager.query(
+          `SELECT bc.combo_id, cb.name, cb.image_url, bc.quantity, bc.unit_price, bc.subtotal
+           FROM public.booking_combo bc
+           JOIN public.combo cb ON cb.id = bc.combo_id
+           WHERE bc.booking_id = $1::uuid AND bc.deleted_at IS NULL
+           ORDER BY bc.created_at`,
+          [id],
+        ),
+        manager.query(
+          `SELECT pm.id, pm.amount, pm.method::TEXT AS method, pm.status::TEXT AS status,
+                  pm.paid_at, pm.created_at,
+                  CASE WHEN op.payment_id IS NOT NULL THEN 'online'
+                       WHEN ofp.payment_id IS NOT NULL THEN 'offline' END AS channel,
+                  op.provider, op.transaction_id, ofp.receipt_no
+           FROM public.payment pm
+           LEFT JOIN public.online_payment op ON op.payment_id = pm.id
+           LEFT JOIN public.offline_payment ofp ON ofp.payment_id = pm.id
+           WHERE pm.booking_id = $1::uuid AND pm.deleted_at IS NULL
+           ORDER BY pm.created_at`,
+          [id],
+        ),
+      ]);
+
+      return { ...booking, tickets, combos, payments };
+    } catch (error) {
+      if (error instanceof NotFoundException) throw error;
+      this.handleDatabaseError('getBookingDetail', error);
+    }
+  }
 }

@@ -17,6 +17,7 @@ import {
   Post,
   Query,
   UseGuards,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -83,6 +84,15 @@ export class UsersController {
     @Query() query: ListUsersDto,
   ): Promise<PaginationResponse<UserResponseDto>> {
     return this.usersService.findAll(query);
+  }
+
+  @Get(':id/overview')
+  @ApiOperation({
+    summary:
+      'Hồ sơ khách hàng: tài khoản, thẻ hội viên, thống kê đơn, % voucher và lịch sử điểm (Admin only)',
+  })
+  async overview(@Param('id', ParseUUIDPipe) id: string) {
+    return this.usersService.getOverview(id);
   }
 
   @Get(':id')

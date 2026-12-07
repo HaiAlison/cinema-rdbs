@@ -9,6 +9,7 @@ import { PaymentEntity } from '../entities/payment.entity';
 import { PromotionEntity } from '../entities/promotion.entity';
 import { BookingsController } from './bookings.controller';
 import { BookingsService } from './bookings.service';
+import { BookingExpiryService } from './booking-expiry.service';
 
 @Module({
   imports: [
@@ -23,7 +24,7 @@ import { BookingsService } from './bookings.service';
     JwtModule,
   ],
   controllers: [BookingsController],
-  providers: [BookingsService],
+  providers: [BookingsService, BookingExpiryService],
   exports: [BookingsService, TypeOrmModule],
 })
 export class BookingsModule {}
