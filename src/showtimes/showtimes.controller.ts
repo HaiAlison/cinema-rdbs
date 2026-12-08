@@ -34,7 +34,7 @@ export class ShowtimesController {
   // ===========================================================================
 
   @Public()
-  @Post('procedure/create')
+  @Post()
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary: '[BTL2 Mục 2.1 & 3.1] Tạo suất chiếu qua Stored Procedure sp_insert_showtime',
@@ -45,14 +45,14 @@ export class ShowtimesController {
   }
 
   @Public()
-  @Patch('procedure/:id')
+  @Patch(':id')
   @ApiOperation({ summary: '[BTL2 Mục 2.1 & 3.1] Cập nhật suất chiếu qua Stored Procedure sp_update_showtime' })
   update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateShowtimeProcedureDto) {
     return this.showtimesService.updateViaProcedure(id, dto);
   }
 
   @Public()
-  @Delete('procedure/:id')
+  @Delete(':id')
   @ApiOperation({
     summary: '[BTL2 Mục 2.1 & 3.1] Xóa suất chiếu qua Stored Procedure sp_delete_showtime',
     description: 'Chặn xóa nếu suất đã kết thúc, đã bắt đầu hoặc còn vé còn hiệu lực. Xóa mềm.',
@@ -75,7 +75,7 @@ export class ShowtimesController {
   }
 
   @Public()
-  @Get('procedure/stat-by-movie')
+  @Get('stat-by-movie')
   @ApiOperation({
     summary: '[BTL2 Mục 2.3 & 3.3] Thống kê theo phim qua sp_stat_showtimes_by_movie (COUNT/SUM, GROUP BY, HAVING)',
   })
