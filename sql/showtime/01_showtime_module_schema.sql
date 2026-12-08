@@ -55,6 +55,38 @@ CREATE TABLE IF NOT EXISTS "showtime" (
 ALTER TABLE "showtime" ADD COLUMN IF NOT EXISTS "available_seats" integer;
 ALTER TABLE "showtime" ADD COLUMN IF NOT EXISTS "status_before_full" showtime_status_enum;
 
+-- 0d. Định dạng chiếu của suất (2D, IMAX, 4DX...): FK -> format(id). Định dạng phải nằm trong
+--     các định dạng phim hỗ trợ (bảng movie_format) - kiểm tra bởi trigger trg_showtime_validate
+--     (file 04). Không truyền format_id khi INSERT thì trigger chọn định dạng có phụ thu thấp nhất
+--     mà phim hỗ trợ.
+ALTER TABLE "showtime" ADD COLUMN IF NOT EXISTS "format_id" uuid;
+ALTER TABLE "showtime" DROP CONSTRAINT IF EXISTS "FK_showtime_format";
+ALTER TABLE "showtime" ADD CONSTRAINT "FK_showtime_format"
+    FOREIGN KEY ("format_id") REFERENCES "format" ("id");
+
+-- Gán định dạng cho các suất tạo từ phiên bản trước (chưa có cột format_id)
+UPDATE "showtime" s
+SET "format_id" = (
+    SELECT mf.format_id
+    FROM movie_format mf JOIN format f ON f.id = mf.format_id
+    WHERE mf.movie_id = s.movie_id
+    ORDER BY (f.deleted_at IS NULL AND f.is_active) DESC, f.surcharge, f.format_name
+    LIMIT 1)
+WHERE "format_id" IS NULL;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM "showtime" WHERE "format_id" IS NULL) THEN
+        RAISE NOTICE 'Còn suất chiếu chưa có định dạng (phim chưa gán movie_format) - chưa đặt NOT NULL cho showtime.format_id.';
+    ELSE
+        ALTER TABLE "showtime" ALTER COLUMN "format_id" SET NOT NULL;
+    END IF;
+END;
+$$;
+
+CREATE INDEX IF NOT EXISTS "IDX_showtime_movie_format"
+    ON "showtime" ("movie_id", "format_id") WHERE "deleted_at" IS NULL;
+
 -- 1. CHECK constraints (những gì kiểm tra được ngay trong bảng thì KHÔNG dùng trigger)
 -- Giờ kết thúc phải sau giờ bắt đầu
 ALTER TABLE "showtime" DROP CONSTRAINT IF EXISTS "chk_showtime_time_order";

@@ -114,6 +114,45 @@ INSERT INTO public.promotion_combo (promotion_id, combo_id) VALUES
 ('52211111-1111-4111-8111-111111111102', '51111111-1111-4111-8111-111111111101')
 ON CONFLICT (promotion_id, combo_id) DO NOTHING;
 
+-- 3b. Điều kiện áp dụng khớp với tên chương trình (PROMOTION_CONDITION)
+INSERT INTO public.promotion_condition (
+    promotion_id, min_tier, new_customer_only, first_booking_of_day, min_tickets,
+    showtime_weekdays, showtime_from, showtime_to, room_types, payment_methods
+) VALUES
+-- SUMMER2026 "Ưu đãi Thành viên": cần thẻ thành viên đang hoạt động
+('52111111-1111-4111-8111-111111111101', 'standard', FALSE, FALSE, NULL, NULL, NULL, NULL, NULL, NULL),
+-- WEEKEND15 "Cuối tuần": suất chiếu Thứ 7, Chủ nhật
+('52111111-1111-4111-8111-111111111102', NULL, FALSE, FALSE, NULL, ARRAY[6,7]::SMALLINT[], NULL, NULL, NULL, NULL),
+-- VIP25PCT "Hội viên VIP": hạng VIP trở lên
+('52111111-1111-4111-8111-111111111103', 'vip', FALSE, FALSE, NULL, NULL, NULL, NULL, NULL, NULL),
+-- Mã tự động "Đơn đầu trong ngày"
+('52111111-1111-4111-8111-111111111104', NULL, FALSE, TRUE, NULL, NULL, NULL, NULL, NULL, NULL),
+-- NEWUSER50K "Thành viên mới": chưa từng có đơn
+('52211111-1111-4111-8111-111111111101', NULL, TRUE, FALSE, NULL, NULL, NULL, NULL, NULL, NULL),
+-- MOMO30K: chỉ thanh toán MoMo
+('52211111-1111-4111-8111-111111111102', NULL, FALSE, FALSE, NULL, NULL, NULL, NULL, NULL, ARRAY['momo']::public.payment_method_enum[]),
+-- ZALO25K: chỉ thanh toán ZaloPay
+('52211111-1111-4111-8111-111111111103', NULL, FALSE, FALSE, NULL, NULL, NULL, NULL, NULL, ARRAY['zalopay']::public.payment_method_enum[]),
+-- MIDNIGHT40K "Suất khuya": suất bắt đầu từ 22:00 đến trước 06:00
+('52211111-1111-4111-8111-111111111104', NULL, FALSE, FALSE, NULL, NULL, '22:00', '06:00', NULL, NULL),
+-- FREEPOP2 "Đơn nhóm": tối thiểu 4 vé
+('52311111-1111-4111-8111-111111111102', NULL, FALSE, FALSE, 4, NULL, NULL, NULL, NULL, NULL),
+-- COUPLETREAT "Couple ... đơn IMAX": phòng IMAX, tối thiểu 2 vé
+('52311111-1111-4111-8111-111111111104', NULL, FALSE, FALSE, 2, NULL, NULL, NULL, ARRAY['imax']::public.room_room_type_enum[], NULL),
+-- FAMILYFREE2 "Gia đình": tối thiểu 3 vé
+('52311111-1111-4111-8111-111111111105', NULL, FALSE, FALSE, 3, NULL, NULL, NULL, NULL, NULL)
+ON CONFLICT (promotion_id) DO UPDATE SET
+    min_tier             = EXCLUDED.min_tier,
+    new_customer_only    = EXCLUDED.new_customer_only,
+    first_booking_of_day = EXCLUDED.first_booking_of_day,
+    min_tickets          = EXCLUDED.min_tickets,
+    showtime_weekdays    = EXCLUDED.showtime_weekdays,
+    showtime_from        = EXCLUDED.showtime_from,
+    showtime_to          = EXCLUDED.showtime_to,
+    room_types           = EXCLUDED.room_types,
+    payment_methods      = EXCLUDED.payment_methods,
+    updated_at           = now();
+
 
 -- =============================================================================
 -- 4. NẠP DỮ LIỆU CHO BOOKING (11 DÒNG), BOOKING_DETAIL (15 DÒNG), BOOKING_COMBO

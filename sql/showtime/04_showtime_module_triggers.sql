@@ -28,11 +28,13 @@ $$;
 --      (giữa 2 suất phải cách nhau ít nhất 15 phút để dọn phòng).
 --  (b) Phim phải đang hoạt động, suất chiếu không được sớm hơn ngày khởi chiếu của phim;
 --      phòng chiếu / rạp phải còn tồn tại và đang hoạt động.
---  (c) Suất đã có vé còn hiệu lực thì không được đổi phim / phòng / giờ chiếu,
+--  (d) Định dạng chiếu (format_id) phải đang áp dụng và nằm trong các định dạng phim hỗ trợ
+--      (movie_format). Không truyền format_id thì tự chọn định dạng phụ thu thấp nhất của phim.
+--  (c) Suất đã có vé còn hiệu lực thì không được đổi phim / phòng / giờ chiếu / định dạng,
 --      không được hủy và không được xóa mềm.
 -- Thao tác DML có thể vi phạm:
 --   * INSERT showtime;
---   * UPDATE các cột movie_id, room_id, start_time, end_time (đổi lịch);
+--   * UPDATE các cột movie_id, room_id, start_time, end_time, format_id (đổi lịch / định dạng);
 --   * UPDATE status:      'cancelled' -> upcoming/open/... (mở lại suất đã hủy => lịch có thể
 --                         đã bị suất khác chiếm), hoặc -> 'cancelled' khi đã có vé;
 --   * UPDATE deleted_at:  xóa mềm suất đã có vé, hoặc khôi phục suất đã xóa mềm
@@ -44,21 +46,36 @@ LANGUAGE plpgsql AS $$
 DECLARE
     v_movie    RECORD;
     v_room     RECORD;
+    v_format   RECORD;
     v_conflict RECORD;
     v_sold     INT;
     v_recheck  BOOLEAN;
     c_buffer   CONSTANT INTERVAL := INTERVAL '15 minutes';
     c_tz       CONSTANT TEXT := 'Asia/Ho_Chi_Minh';
 BEGIN
+    -- (d) Chưa chọn định dạng: lấy định dạng đang áp dụng có phụ thu thấp nhất mà phim hỗ trợ
+    IF NEW.format_id IS NULL THEN
+        SELECT mf.format_id INTO NEW.format_id
+        FROM movie_format mf JOIN format f ON f.id = mf.format_id
+        WHERE mf.movie_id = NEW.movie_id AND f.deleted_at IS NULL AND f.is_active
+        ORDER BY f.surcharge, f.format_name
+        LIMIT 1;
+        IF NEW.format_id IS NULL THEN
+            RAISE EXCEPTION 'Phim có id=% chưa được gán định dạng chiếu nào đang áp dụng (movie_format), không thể xếp suất chiếu!',
+                NEW.movie_id;
+        END IF;
+    END IF;
+
     -- (c) Suất đã có vé
     IF TG_OP = 'UPDATE' THEN
         v_sold := fn_showtime_sold_seats(OLD.id);
         IF v_sold > 0 THEN
             IF NEW.movie_id   IS DISTINCT FROM OLD.movie_id
+               OR NEW.format_id  IS DISTINCT FROM OLD.format_id
                OR NEW.room_id    IS DISTINCT FROM OLD.room_id
                OR NEW.start_time IS DISTINCT FROM OLD.start_time
                OR NEW.end_time   IS DISTINCT FROM OLD.end_time THEN
-                RAISE EXCEPTION 'Suất chiếu % đã có % vé còn hiệu lực, không được đổi phim/phòng/giờ chiếu!', OLD.id, v_sold;
+                RAISE EXCEPTION 'Suất chiếu % đã có % vé còn hiệu lực, không được đổi phim/phòng/giờ chiếu/định dạng!', OLD.id, v_sold;
             END IF;
             IF NEW.status = 'cancelled' AND OLD.status <> 'cancelled' THEN
                 RAISE EXCEPTION 'Suất chiếu % đã có % vé còn hiệu lực, hãy hủy/hoàn vé trước khi hủy suất chiếu!', OLD.id, v_sold;
@@ -79,6 +96,7 @@ BEGIN
     v_recheck := TG_OP = 'INSERT';
     IF TG_OP = 'UPDATE' THEN
         v_recheck := NEW.movie_id   IS DISTINCT FROM OLD.movie_id
+                  OR NEW.format_id  IS DISTINCT FROM OLD.format_id
                   OR NEW.room_id    IS DISTINCT FROM OLD.room_id
                   OR NEW.start_time IS DISTINCT FROM OLD.start_time
                   OR NEW.end_time   IS DISTINCT FROM OLD.end_time
@@ -101,6 +119,25 @@ BEGIN
             RAISE EXCEPTION 'Giờ chiếu % sớm hơn ngày khởi chiếu % của phim "%"',
                 to_char(NEW.start_time AT TIME ZONE c_tz, 'DD/MM/YYYY HH24:MI'),
                 to_char(v_movie.release_date, 'DD/MM/YYYY'), v_movie.title;
+        END IF;
+
+        -- (d) định dạng chiếu phải đang áp dụng và được phim hỗ trợ (movie_format)
+        SELECT f.format_name, f.is_active, f.deleted_at INTO v_format
+        FROM format f WHERE f.id = NEW.format_id;
+        IF NOT FOUND OR v_format.deleted_at IS NOT NULL THEN
+            RAISE EXCEPTION 'Định dạng chiếu có id=% không tồn tại hoặc đã bị xóa', NEW.format_id;
+        END IF;
+        IF v_format.is_active IS NOT TRUE THEN
+            RAISE EXCEPTION 'Định dạng "%" đang ngừng áp dụng, không thể xếp suất chiếu', v_format.format_name;
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM movie_format mf
+                       WHERE mf.movie_id = NEW.movie_id AND mf.format_id = NEW.format_id) THEN
+            RAISE EXCEPTION 'Phim "%" không hỗ trợ định dạng "%" (định dạng phim hỗ trợ: %)',
+                v_movie.title, v_format.format_name,
+                COALESCE((SELECT string_agg(f.format_name, ', ' ORDER BY f.surcharge, f.format_name)
+                          FROM movie_format mf JOIN format f ON f.id = mf.format_id
+                          WHERE mf.movie_id = NEW.movie_id AND f.deleted_at IS NULL AND f.is_active),
+                         'chưa có');
         END IF;
 
         -- (b) phòng chiếu & rạp (kiểm tra cả khi DML trực tiếp, không qua procedure)
@@ -142,8 +179,75 @@ $$;
 
 DROP TRIGGER IF EXISTS trg_showtime_validate ON showtime;
 CREATE TRIGGER trg_showtime_validate
-BEFORE INSERT OR UPDATE OF movie_id, room_id, start_time, end_time, status, deleted_at ON showtime
+BEFORE INSERT OR UPDATE OF movie_id, format_id, room_id, start_time, end_time, status, deleted_at ON showtime
 FOR EACH ROW EXECUTE FUNCTION fn_trg_showtime_validate();
+
+-- -----------------------------------------------------------------------------
+-- (d') Phía MOVIE_FORMAT / FORMAT: không được gỡ định dạng khỏi phim, ngừng áp dụng hoặc xóa
+-- mềm một định dạng khi còn suất chiếu chưa diễn ra (upcoming / open / full) dùng định dạng đó.
+-- Thao tác DML có thể vi phạm: DELETE / UPDATE (movie_id, format_id) trên movie_format;
+-- UPDATE (is_active, deleted_at) trên format.
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fn_trg_movie_format_in_use()
+RETURNS TRIGGER
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_count  INT;
+    v_movie  TEXT;
+    v_format TEXT;
+BEGIN
+    IF TG_OP = 'UPDATE' AND NEW.movie_id = OLD.movie_id AND NEW.format_id = OLD.format_id THEN
+        RETURN NEW;
+    END IF;
+
+    SELECT COUNT(*) INTO v_count
+    FROM showtime s
+    WHERE s.movie_id = OLD.movie_id AND s.format_id = OLD.format_id
+      AND s.deleted_at IS NULL AND s.status IN ('upcoming', 'open', 'full');
+
+    IF v_count > 0 THEN
+        SELECT title INTO v_movie FROM movie WHERE id = OLD.movie_id;
+        SELECT format_name INTO v_format FROM format WHERE id = OLD.format_id;
+        RAISE EXCEPTION 'Không thể gỡ định dạng "%" khỏi phim "%" vì còn % suất chiếu chưa diễn ra dùng định dạng này!',
+            v_format, v_movie, v_count;
+    END IF;
+
+    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_movie_format_in_use ON movie_format;
+CREATE TRIGGER trg_movie_format_in_use
+BEFORE DELETE OR UPDATE OF movie_id, format_id ON movie_format
+FOR EACH ROW EXECUTE FUNCTION fn_trg_movie_format_in_use();
+
+CREATE OR REPLACE FUNCTION fn_trg_format_in_use()
+RETURNS TRIGGER
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_count INT;
+BEGIN
+    IF (NEW.is_active IS NOT TRUE AND OLD.is_active IS TRUE)
+       OR (NEW.deleted_at IS NOT NULL AND OLD.deleted_at IS NULL) THEN
+        SELECT COUNT(*) INTO v_count
+        FROM showtime s
+        WHERE s.format_id = OLD.id
+          AND s.deleted_at IS NULL AND s.status IN ('upcoming', 'open', 'full');
+
+        IF v_count > 0 THEN
+            RAISE EXCEPTION 'Không thể ngừng áp dụng hoặc xóa định dạng "%" vì còn % suất chiếu chưa diễn ra dùng định dạng này!',
+                OLD.format_name, v_count;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_format_in_use ON format;
+CREATE TRIGGER trg_format_in_use
+BEFORE UPDATE OF is_active, deleted_at ON format
+FOR EACH ROW EXECUTE FUNCTION fn_trg_format_in_use();
 
 -- =============================================================================
 -- MỤC 2.2.2: TRIGGER TÍNH THUỘC TÍNH DẪN XUẤT

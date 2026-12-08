@@ -137,6 +137,9 @@ $$;
 -- Nếu không truyền giờ kết thúc, tự tính = giờ bắt đầu + thời lượng phim.
 -- Suất mới luôn có trạng thái upcoming/open và phải bắt đầu trong tương lai.
 -- -----------------------------------------------------------------------------
+-- Thêm tham số p_format_id: xóa chữ ký cũ để không tạo overload trùng tên.
+DROP PROCEDURE IF EXISTS sp_insert_showtime(UUID, UUID, TIMESTAMPTZ, TIMESTAMPTZ, TEXT, TEXT, NUMERIC, TEXT, UUID);
+
 CREATE OR REPLACE PROCEDURE sp_insert_showtime(
     p_movie_id UUID,
     p_room_id UUID,
@@ -146,7 +149,8 @@ CREATE OR REPLACE PROCEDURE sp_insert_showtime(
     p_subtitle_type TEXT DEFAULT NULL,
     p_base_price NUMERIC DEFAULT 90000,
     p_status TEXT DEFAULT 'upcoming',
-    INOUT p_new_id UUID DEFAULT NULL
+    INOUT p_new_id UUID DEFAULT NULL,
+    p_format_id UUID DEFAULT NULL       -- NULL: định dạng phụ thu thấp nhất phim hỗ trợ
 )
 LANGUAGE plpgsql
 AS $$
@@ -169,9 +173,10 @@ BEGIN
         v_end := p_start_time + v_duration * INTERVAL '1 minute';
     END IF;
 
-    INSERT INTO showtime (movie_id, room_id, start_time, end_time, language, subtitle_type,
+    -- format_id được trigger trg_showtime_validate kiểm tra (phim phải hỗ trợ định dạng)
+    INSERT INTO showtime (movie_id, format_id, room_id, start_time, end_time, language, subtitle_type,
                           status, base_price, is_active)
-    VALUES (p_movie_id, p_room_id, p_start_time, v_end, p_language,
+    VALUES (p_movie_id, p_format_id, p_room_id, p_start_time, v_end, p_language,
             p_subtitle_type::showtime_subtitle_type_enum,
             p_status::showtime_status_enum, p_base_price, TRUE)
     RETURNING id INTO p_new_id;
@@ -189,6 +194,8 @@ $$;
 --   (đổi phòng, hoặc set tay upcoming/open khi suất đã hết ghế).
 -- - Suất đã có vé: trigger trg_showtime_validate chặn đổi phim/phòng/giờ.
 -- -----------------------------------------------------------------------------
+DROP PROCEDURE IF EXISTS sp_update_showtime(UUID, UUID, UUID, TIMESTAMPTZ, TIMESTAMPTZ, TEXT, TEXT, NUMERIC, TEXT, BOOLEAN);
+
 CREATE OR REPLACE PROCEDURE sp_update_showtime(
     p_id UUID,
     p_movie_id UUID,
@@ -199,7 +206,8 @@ CREATE OR REPLACE PROCEDURE sp_update_showtime(
     p_subtitle_type TEXT,
     p_base_price NUMERIC,
     p_status TEXT,
-    p_is_active BOOLEAN DEFAULT TRUE
+    p_is_active BOOLEAN DEFAULT TRUE,
+    p_format_id UUID DEFAULT NULL   -- NULL: giữ định dạng cũ (đổi phim thì lấy định dạng mặc định của phim mới)
 )
 LANGUAGE plpgsql
 AS $$
@@ -207,8 +215,12 @@ DECLARE
     v_status     showtime_status_enum;
     v_new_status showtime_status_enum;
     v_before     showtime_status_enum;
+    v_old_movie  UUID;
+    v_old_format UUID;
+    v_format     UUID;
 BEGIN
-    SELECT status INTO v_status FROM showtime WHERE id = p_id AND deleted_at IS NULL;
+    SELECT status, movie_id, format_id INTO v_status, v_old_movie, v_old_format
+    FROM showtime WHERE id = p_id AND deleted_at IS NULL;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Lỗi ràng buộc: Suất chiếu có id "%" không tồn tại hoặc đã bị xóa!', p_id;
     END IF;
@@ -236,8 +248,11 @@ BEGIN
         v_before     := p_status::showtime_status_enum;
     END IF;
 
+    v_format := COALESCE(p_format_id,
+                         CASE WHEN p_movie_id = v_old_movie THEN v_old_format END);
+
     UPDATE showtime
-    SET movie_id = p_movie_id, room_id = p_room_id,
+    SET movie_id = p_movie_id, format_id = v_format, room_id = p_room_id,
         start_time = p_start_time, end_time = p_end_time,
         language = p_language, subtitle_type = p_subtitle_type::showtime_subtitle_type_enum,
         base_price = p_base_price, status = v_new_status,
@@ -296,6 +311,9 @@ $$;
 -- SP 1: Danh sách suất chiếu (JOIN showtime + movie + room + cinema, WHERE + ORDER BY).
 -- Liên quan bảng SHOWTIME của mục 2.1. Tham số NULL = bỏ qua điều kiện.
 -- -----------------------------------------------------------------------------
+-- Kiểu trả về có thêm format_id / format_name: phải DROP trước khi tạo lại.
+DROP FUNCTION IF EXISTS sp_search_showtimes(TEXT, UUID, UUID, TIMESTAMPTZ, TIMESTAMPTZ, TEXT, NUMERIC);
+
 CREATE OR REPLACE FUNCTION sp_search_showtimes(
     p_keyword   TEXT        DEFAULT NULL,   -- tên phim hoặc tên rạp
     p_cinema_id UUID        DEFAULT NULL,
@@ -308,13 +326,15 @@ RETURNS TABLE (
     showtime_id UUID, movie_id UUID, movie_name TEXT, cinema_id UUID, cinema_name TEXT,
     room_id UUID, room_name TEXT, start_time TIMESTAMPTZ, end_time TIMESTAMPTZ,
     language TEXT, subtitle_type TEXT, status TEXT, base_price NUMERIC,
-    available_seats INT, is_active BOOLEAN)
+    available_seats INT, is_active BOOLEAN, format_id UUID, format_name TEXT)
 LANGUAGE sql STABLE AS $$
     SELECT s.id, m.id, m.title::TEXT, c.id, c.name::TEXT, r.id, r.name::TEXT,
            s.start_time, s.end_time, s.language::TEXT, s.subtitle_type::TEXT,
-           s.status::TEXT, s.base_price, s.available_seats, s.is_active
+           s.status::TEXT, s.base_price, s.available_seats, s.is_active,
+           s.format_id, f.format_name::TEXT
     FROM showtime s
     JOIN movie  m ON m.id = s.movie_id
+    LEFT JOIN format f ON f.id = s.format_id
     JOIN room   r ON r.id = s.room_id
     JOIN cinema c ON c.id = r.cinema_id
     WHERE s.deleted_at IS NULL AND m.deleted_at IS NULL

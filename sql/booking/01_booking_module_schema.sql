@@ -4,13 +4,14 @@
 -- FILE: 01_booking_module_schema.sql
 -- YÊU CẦU: Mục 1.1 - Tạo toàn bộ bảng thiết kế từ BTL1 (RDBS-CGV-Main-mapping.drawio.xml
 --          & RDBS-CGV-Main.drawio.xml), PK, FK, UNIQUE, CHECK & Ràng buộc ngữ nghĩa.
--- DANH SÁCH 12 BẢNG THUỘC PHÂN HỆ THÀNH VIÊN 5:
+-- DANH SÁCH 13 BẢNG THUỘC PHÂN HỆ THÀNH VIÊN 5:
 --   1. public.combo
 --   2. public.promotion
 --   3. public.percentage_promo    (Chuyên biệt hóa của promotion)
 --   4. public.fixed_amount_promo  (Chuyên biệt hóa của promotion)
 --   5. public.free_combo_promo    (Chuyên biệt hóa của promotion)
 --   6. public.promotion_combo     (N:M giữa promotion và combo)
+--   6b. public.promotion_condition (1:1 với promotion: điều kiện áp dụng)
 --   7. public.booking
 --   8. public.booking_detail      (PK id, UQ (booking_id, ticket_no), FK -> seat(id))
 --   9. public.booking_combo       (PK tổ hợp (booking_id, combo_id))
@@ -150,6 +151,49 @@ CREATE TABLE IF NOT EXISTS public.promotion_combo (
         REFERENCES public.promotion(id) ON DELETE CASCADE,
     CONSTRAINT FK_promotion_combo_combo FOREIGN KEY (combo_id)
         REFERENCES public.combo(id) ON DELETE CASCADE
+);
+
+-- 2.6b PROMOTION_CONDITION (1:1 với PROMOTION): điều kiện áp dụng ngoài thời gian hiệu lực,
+--      lượt dùng và đơn tối thiểu. Không có dòng = không có điều kiện thêm; cột NULL = không giới hạn.
+--      Kiểm tra bởi fn_promotion_condition_violation (03_booking_module_procedures.sql).
+CREATE TABLE IF NOT EXISTS public.promotion_condition (
+    promotion_id         UUID NOT NULL,
+    -- Hạng hội viên tối thiểu (thứ tự enum: standard < vip < vvip); yêu cầu thẻ đang hoạt động
+    min_tier             public.membership_tier_enum,
+    -- Chỉ khách chưa từng có đơn đã thanh toán / đang giữ chỗ
+    new_customer_only    BOOLEAN DEFAULT FALSE NOT NULL,
+    -- Chỉ đơn đầu tiên của khách trong ngày (giờ Việt Nam)
+    first_booking_of_day BOOLEAN DEFAULT FALSE NOT NULL,
+    -- Số vé tối thiểu trong đơn
+    min_tickets          INTEGER,
+    -- Thứ trong tuần của suất chiếu theo ISO (1 = Thứ 2 ... 7 = Chủ nhật)
+    showtime_weekdays    SMALLINT[],
+    -- Khung giờ bắt đầu suất chiếu [from, to); from > to nghĩa là qua nửa đêm (vd 22:00 -> 06:00)
+    showtime_from        TIME,
+    showtime_to          TIME,
+    -- Loại phòng chiếu được áp dụng
+    room_types           public.room_room_type_enum[],
+    -- Phương thức thanh toán được áp dụng
+    payment_methods      public.payment_method_enum[],
+    created_at           TIMESTAMPTZ DEFAULT now() NOT NULL,
+    updated_at           TIMESTAMPTZ DEFAULT now() NOT NULL,
+    CONSTRAINT PK_promotion_condition PRIMARY KEY (promotion_id),
+    CONSTRAINT FK_promotion_condition_promotion FOREIGN KEY (promotion_id)
+        REFERENCES public.promotion(id) ON DELETE CASCADE,
+    CONSTRAINT chk_promotion_condition_min_tickets
+        CHECK (min_tickets IS NULL OR min_tickets >= 1),
+    CONSTRAINT chk_promotion_condition_weekdays
+        CHECK (showtime_weekdays IS NULL
+               OR (cardinality(showtime_weekdays) > 0
+                   AND showtime_weekdays <@ ARRAY[1,2,3,4,5,6,7]::SMALLINT[])),
+    CONSTRAINT chk_promotion_condition_time_window
+        CHECK ((showtime_from IS NULL AND showtime_to IS NULL)
+               OR (showtime_from IS NOT NULL AND showtime_to IS NOT NULL
+                   AND showtime_from <> showtime_to)),
+    CONSTRAINT chk_promotion_condition_room_types
+        CHECK (room_types IS NULL OR cardinality(room_types) > 0),
+    CONSTRAINT chk_promotion_condition_payment_methods
+        CHECK (payment_methods IS NULL OR cardinality(payment_methods) > 0)
 );
 
 -- 2.7 BOOKING (EERD + Mapping + tương thích Module 1 sql/user: final_amount, created_at)

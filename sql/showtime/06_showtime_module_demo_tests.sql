@@ -552,3 +552,84 @@ BEGIN
     DELETE FROM booking WHERE id = c_bk;
     DELETE FROM showtime WHERE id = c_st;
 END $$;
+
+-- 6.11 Định dạng chiếu (showtime.format_id) phải nằm trong các định dạng phim hỗ trợ (movie_format);
+--      không truyền định dạng thì lấy định dạng phụ thu thấp nhất; không được gỡ / ngừng áp dụng
+--      định dạng đang có suất chiếu chưa diễn ra. Các thao tác "lẽ ra bị chặn" chạy trong khối con
+--      và tự ROLLBACK, nên dữ liệu mẫu không bị đổi.
+DO $$
+DECLARE
+    v_movie    UUID;
+    v_room     UUID;
+    v_bad      UUID;
+    v_expected UUID;
+    v_fmt      UUID;
+    v_id       UUID;
+    v_tmp      UUID;
+    s          RECORD;
+BEGIN
+    SELECT m.id INTO v_movie
+    FROM movie m
+    WHERE m.deleted_at IS NULL AND m.status IN ('now_showing', 'coming_soon')
+      AND EXISTS (SELECT 1 FROM format f
+                  WHERE f.deleted_at IS NULL AND f.is_active
+                    AND NOT EXISTS (SELECT 1 FROM movie_format mf WHERE mf.movie_id = m.id AND mf.format_id = f.id))
+    ORDER BY m.title LIMIT 1;
+    SELECT f.id INTO v_bad
+    FROM format f
+    WHERE f.deleted_at IS NULL AND f.is_active
+      AND NOT EXISTS (SELECT 1 FROM movie_format mf WHERE mf.movie_id = v_movie AND mf.format_id = f.id)
+    ORDER BY f.surcharge DESC LIMIT 1;
+    SELECT mf.format_id INTO v_expected
+    FROM movie_format mf JOIN format f ON f.id = mf.format_id
+    WHERE mf.movie_id = v_movie AND f.deleted_at IS NULL AND f.is_active
+    ORDER BY f.surcharge, f.format_name LIMIT 1;
+    SELECT id INTO v_room FROM room WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
+
+    -- 6.11a Định dạng phim không hỗ trợ
+    BEGIN
+        CALL sp_insert_showtime(v_movie, v_room, TIMESTAMPTZ '2027-04-10 10:00+07', NULL, 'vi', NULL, 90000,
+                                'upcoming', v_tmp, v_bad);
+        RAISE EXCEPTION 'KHONG_BI_CHAN';
+    EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE '6.11a Xếp suất với định dạng phim không hỗ trợ: % -> %', SQLERRM,
+                     CASE WHEN SQLERRM = 'KHONG_BI_CHAN' THEN 'LỖI' ELSE 'ĐẠT' END;
+    END;
+
+    -- 6.11b Không truyền định dạng -> định dạng phụ thu thấp nhất của phim
+    CALL sp_insert_showtime(v_movie, v_room, TIMESTAMPTZ '2027-04-10 10:00+07', NULL, 'vi', NULL, 90000,
+                            'upcoming', v_id);
+    SELECT format_id INTO v_fmt FROM showtime WHERE id = v_id;
+    RAISE NOTICE '6.11b Định dạng mặc định của suất mới -> %', CASE WHEN v_fmt = v_expected THEN 'ĐẠT' ELSE 'LỖI' END;
+
+    -- 6.11c Đổi suất sang định dạng phim không hỗ trợ (sp_update_showtime)
+    SELECT * INTO s FROM showtime WHERE id = v_id;
+    BEGIN
+        CALL sp_update_showtime(s.id, s.movie_id, s.room_id, s.start_time, s.end_time, s.language,
+                                s.subtitle_type::TEXT, s.base_price, s.status::TEXT, TRUE, v_bad);
+        RAISE EXCEPTION 'KHONG_BI_CHAN';
+    EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE '6.11c Đổi suất sang định dạng phim không hỗ trợ: % -> %', SQLERRM,
+                     CASE WHEN SQLERRM = 'KHONG_BI_CHAN' THEN 'LỖI' ELSE 'ĐẠT' END;
+    END;
+
+    -- 6.11d Gỡ định dạng khỏi phim khi còn suất chưa diễn ra dùng định dạng đó
+    BEGIN
+        DELETE FROM movie_format WHERE movie_id = v_movie AND format_id = v_fmt;
+        RAISE EXCEPTION 'KHONG_BI_CHAN';
+    EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE '6.11d Gỡ định dạng đang có suất chiếu: % -> %', SQLERRM,
+                     CASE WHEN SQLERRM = 'KHONG_BI_CHAN' THEN 'LỖI' ELSE 'ĐẠT' END;
+    END;
+
+    -- 6.11e Ngừng áp dụng định dạng đang có suất chiếu
+    BEGIN
+        UPDATE format SET is_active = FALSE WHERE id = v_fmt;
+        RAISE EXCEPTION 'KHONG_BI_CHAN';
+    EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE '6.11e Ngừng áp dụng định dạng đang có suất chiếu: % -> %', SQLERRM,
+                     CASE WHEN SQLERRM = 'KHONG_BI_CHAN' THEN 'LỖI' ELSE 'ĐẠT' END;
+    END;
+
+    DELETE FROM showtime WHERE id = v_id;
+END $$;

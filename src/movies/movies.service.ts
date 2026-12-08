@@ -13,7 +13,7 @@ import {
   QueryMovieWithFormatsDto,
   UpdateMovieProcedureDto,
 } from './dto/movie-procedure.dto';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { pagination } from '@/utils/common/handle';
 import { EMovieStatus, MovieEntity } from '@/entities/movie.entity';
 import { FormatEntity } from '@/entities/format.entity';
@@ -55,6 +55,14 @@ export class MoviesService {
   async listMovies(dto: ListMoviesDto) {
     const qb = this.movieRepository.createQueryBuilder('m');
     return pagination<MovieEntity>(qb, dto);
+  }
+
+  async listFormats() {
+    return this.formatRepository.find({
+      where: { deleted_at: IsNull() },
+      order: { surcharge: 'ASC', format_name: 'ASC' },
+      select: { id: true, format_name: true, description: true, surcharge: true, is_active: true },
+    });
   }
 
   async findOne(id: string) {

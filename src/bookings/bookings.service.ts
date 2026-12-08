@@ -66,6 +66,7 @@ export class BookingsService {
       'Hết hiệu lực:',
       'Suất chiếu không khả dụng:',
       'Lỗi hội viên:',
+      'Không đủ điều kiện khuyến mãi',
     ];
 
     if (badRequestPrefixes.some((prefix) => rawMessage.startsWith(prefix))) {

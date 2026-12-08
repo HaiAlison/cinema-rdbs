@@ -68,7 +68,7 @@ export class ShowtimesService {
     try {
       const rows = await this.showtimeRepository.query(
         `CALL sp_insert_showtime($1::uuid, $2::uuid, $3::timestamptz, $4::timestamptz,
-                                 $5::text, $6::text, $7::numeric, $8::text, NULL::uuid)`,
+                                 $5::text, $6::text, $7::numeric, $8::text, NULL::uuid, $9::uuid)`,
         [
           dto.movie_id,
           dto.room_id,
@@ -78,6 +78,7 @@ export class ShowtimesService {
           dto.subtitle_type ?? null,
           dto.base_price ?? 90000,
           dto.status ?? 'upcoming',
+          dto.format_id ?? null,
         ],
       );
       const id = rows?.[0]?.p_new_id ?? rows?.p_new_id ?? null;
@@ -91,7 +92,7 @@ export class ShowtimesService {
     try {
       await this.showtimeRepository.query(
         `CALL sp_update_showtime($1::uuid, $2::uuid, $3::uuid, $4::timestamptz, $5::timestamptz,
-                                 $6::text, $7::text, $8::numeric, $9::text, $10::boolean)`,
+                                 $6::text, $7::text, $8::numeric, $9::text, $10::boolean, $11::uuid)`,
         [
           id,
           dto.movie_id,
@@ -103,6 +104,7 @@ export class ShowtimesService {
           dto.base_price,
           dto.status,
           dto.is_active ?? true,
+          dto.format_id ?? null,
         ],
       );
       return { message: `Cập nhật suất chiếu ${id} thành công qua Stored Procedure` };
@@ -228,11 +230,13 @@ export class ShowtimesService {
                 st.status::TEXT AS status, st.language, st.subtitle_type::TEXT AS subtitle_type,
                 m.id AS movie_id, m.title AS movie_title, m.age_rating, m.poster_url,
                 m.duration_minutes, r.name AS room_name, r.room_type::TEXT AS room_type,
+                st.format_id, f.format_name,
                 c.id AS cinema_id, c.name AS cinema_name
          FROM public.showtime st
          JOIN public.movie m ON m.id = st.movie_id
          JOIN public.room r ON r.id = st.room_id
          JOIN public.cinema c ON c.id = r.cinema_id
+         LEFT JOIN public.format f ON f.id = st.format_id
          WHERE st.id = $1::uuid AND st.deleted_at IS NULL`,
         [id],
       );

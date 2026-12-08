@@ -119,6 +119,13 @@ export class MoviesController {
     );
   }
 
+  // Danh sách định dạng chiếu (bảng format) cho form tạo phim; đặt trước ':id'.
+  @Get('formats')
+  @ApiOperation({ summary: 'Danh sách định dạng chiếu (2D, 3D, IMAX, 4DX...) chưa bị xóa' })
+  listFormats() {
+    return this.moviesService.listFormats();
+  }
+
   @Get(':id')
   findOne(@Param('id', new ParseUUIDPipe()) id: string) {
     return this.moviesService.findOne(id);

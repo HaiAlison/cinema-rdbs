@@ -23,6 +23,7 @@ UNION ALL SELECT 'percentage_promo',   COUNT(*) FROM public.percentage_promo
 UNION ALL SELECT 'fixed_amount_promo', COUNT(*) FROM public.fixed_amount_promo
 UNION ALL SELECT 'free_combo_promo',   COUNT(*) FROM public.free_combo_promo
 UNION ALL SELECT 'promotion_combo',    COUNT(*) FROM public.promotion_combo
+UNION ALL SELECT 'promotion_condition', COUNT(*) FROM public.promotion_condition
 UNION ALL SELECT 'booking',            COUNT(*) FROM public.booking
 UNION ALL SELECT 'booking_detail',     COUNT(*) FROM public.booking_detail
 UNION ALL SELECT 'booking_combo',      COUNT(*) FROM public.booking_combo
@@ -49,7 +50,12 @@ DECLARE
 BEGIN
     RAISE NOTICE '--- TEST 1.1: sp_insert_booking -> sp_update_booking (thành công) -> sp_delete_booking (Soft Delete) ---';
 
-    SELECT id INTO v_user_id FROM public.users WHERE deleted_at IS NULL AND is_active = TRUE ORDER BY code LIMIT 1;
+    -- SUMMER2026 yêu cầu thẻ thành viên đang hoạt động (promotion_condition.min_tier = 'standard')
+    SELECT u.id INTO v_user_id
+    FROM public.users u
+    JOIN public.membership m ON m.user_id = u.id AND m.deleted_at IS NULL AND m.is_active
+    WHERE u.deleted_at IS NULL AND u.is_active = TRUE
+    ORDER BY u.code LIMIT 1;
     SELECT id INTO v_st_id FROM public.showtime WHERE deleted_at IS NULL AND status::TEXT NOT IN ('cancelled','ended') AND start_time > now() ORDER BY start_time ASC LIMIT 1;
 
     IF v_st_id IS NULL THEN
@@ -62,7 +68,7 @@ BEGIN
         p_showtime_id     => v_st_id,
         p_ticket_total    => 200000.00,
         p_combo_total     => 89000.00,
-        p_promotion_id    => '52211111-1111-4111-8111-111111111101', -- NEWUSER50K
+        p_promotion_id    => '52311111-1111-4111-8111-111111111101', -- FREESOLO1 (không có điều kiện thêm)
         p_new_booking_id  => v_new_id
     );
 
@@ -104,7 +110,12 @@ DECLARE
 BEGIN
     RAISE NOTICE '--- TEST 1.1b: sp_insert_booking với p_seat_ids (tự tính ticket_total & tạo booking_detail) ---';
 
-    SELECT id INTO v_user_id FROM public.users WHERE deleted_at IS NULL AND is_active = TRUE ORDER BY code LIMIT 1;
+    -- Khách có thẻ thành viên đang hoạt động (điều kiện của SUMMER2026)
+    SELECT u.id INTO v_user_id
+    FROM public.users u
+    JOIN public.membership m ON m.user_id = u.id AND m.deleted_at IS NULL AND m.is_active
+    WHERE u.deleted_at IS NULL AND u.is_active = TRUE
+    ORDER BY u.code LIMIT 1;
 
     SELECT st.id, st.room_id, st.base_price
     INTO v_st
@@ -392,6 +403,107 @@ BEGIN
         IF SQLERRM LIKE 'FAIL:%' THEN RAISE; END IF;
         RAISE NOTICE '>>> ĐẠT (Chặn xóa đơn confirmed): %', SQLERRM;
     END;
+END $$;
+
+
+-- Test 1.4: Điều kiện áp dụng khuyến mãi (PROMOTION_CONDITION) qua fn_promotion_condition_violation
+DO $$
+DECLARE
+    v_st        RECORD;
+    v_user_std  UUID;
+    v_user_old  UUID;
+    v_bk_id     UUID;
+    v_reason    TEXT;
+    v_expected  BOOLEAN;
+    v_status    TEXT;
+    v_pay_id    UUID;
+BEGIN
+    RAISE NOTICE '--- TEST 1.4: Điều kiện khuyến mãi (hạng, khách mới, số vé, suất chiếu, phòng, thanh toán) ---';
+
+    SELECT st.id, st.start_time, r.room_type
+    INTO v_st
+    FROM public.showtime st
+    JOIN public.room r ON r.id = st.room_id
+    WHERE st.deleted_at IS NULL AND st.status::TEXT NOT IN ('cancelled', 'ended') AND st.start_time > now()
+    ORDER BY (r.room_type = 'imax'), st.start_time
+    LIMIT 1;
+
+    -- Khách hạng standard có thẻ đang hoạt động & chưa có đơn còn hiệu lực
+    SELECT u.id INTO v_user_std
+    FROM public.users u
+    JOIN public.membership m ON m.user_id = u.id AND m.deleted_at IS NULL AND m.is_active
+    WHERE u.deleted_at IS NULL AND u.is_active AND m.tier = 'standard' AND u.dob IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM public.booking b WHERE b.user_id = u.id AND b.deleted_at IS NULL
+                      AND b.status IN ('pending', 'confirmed', 'refunded'))
+    ORDER BY u.code LIMIT 1;
+
+    -- Khách đã có đơn confirmed
+    SELECT b.user_id INTO v_user_old FROM public.booking b
+    WHERE b.status = 'confirmed' AND b.deleted_at IS NULL ORDER BY b.booking_code LIMIT 1;
+
+    -- 1.4a: VIP25PCT bị chặn với khách hạng standard
+    v_reason := public.fn_promotion_condition_violation('52111111-1111-4111-8111-111111111103', v_user_std, v_st.id);
+    IF v_reason IS NULL THEN RAISE EXCEPTION 'FAIL: VIP25PCT áp dụng được cho khách hạng standard!'; END IF;
+    RAISE NOTICE '>>> ĐẠT (VIP25PCT chặn hạng standard): %', v_reason;
+
+    -- 1.4b: NEWUSER50K chặn khách đã có đơn, cho phép khách chưa có đơn
+    v_reason := public.fn_promotion_condition_violation('52211111-1111-4111-8111-111111111101', v_user_old, v_st.id);
+    IF v_reason IS NULL THEN RAISE EXCEPTION 'FAIL: NEWUSER50K áp dụng được cho khách đã có đơn!'; END IF;
+    IF public.fn_promotion_condition_violation('52211111-1111-4111-8111-111111111101', v_user_std, v_st.id) IS NOT NULL THEN
+        RAISE EXCEPTION 'FAIL: NEWUSER50K chặn nhầm khách chưa từng đặt vé!';
+    END IF;
+    RAISE NOTICE '>>> ĐẠT (NEWUSER50K chỉ cho khách mới): %', v_reason;
+
+    -- 1.4c: Số vé tối thiểu (FAMILYFREE2 cần 3 vé)
+    v_reason := public.fn_promotion_condition_violation('52311111-1111-4111-8111-111111111105', v_user_std, v_st.id, 2);
+    IF v_reason IS NULL OR public.fn_promotion_condition_violation('52311111-1111-4111-8111-111111111105', v_user_std, v_st.id, 3) IS NOT NULL THEN
+        RAISE EXCEPTION 'FAIL: Điều kiện số vé tối thiểu của FAMILYFREE2 sai!';
+    END IF;
+    RAISE NOTICE '>>> ĐẠT (FAMILYFREE2 cần >= 3 vé): %', v_reason;
+
+    -- 1.4d: Cuối tuần & suất khuya khớp với giờ Việt Nam của suất chiếu
+    v_expected := EXTRACT(ISODOW FROM v_st.start_time AT TIME ZONE 'Asia/Ho_Chi_Minh') IN (6, 7);
+    v_reason := public.fn_promotion_condition_violation('52111111-1111-4111-8111-111111111102', v_user_std, v_st.id);
+    IF (v_reason IS NULL) <> v_expected THEN RAISE EXCEPTION 'FAIL: WEEKEND15 xét sai thứ của suất chiếu!'; END IF;
+    v_expected := (v_st.start_time AT TIME ZONE 'Asia/Ho_Chi_Minh')::TIME >= '22:00'
+               OR (v_st.start_time AT TIME ZONE 'Asia/Ho_Chi_Minh')::TIME < '06:00';
+    v_reason := public.fn_promotion_condition_violation('52211111-1111-4111-8111-111111111104', v_user_std, v_st.id);
+    IF (v_reason IS NULL) <> v_expected THEN RAISE EXCEPTION 'FAIL: MIDNIGHT40K xét sai khung giờ suất chiếu!'; END IF;
+    RAISE NOTICE '>>> ĐẠT (WEEKEND15 & MIDNIGHT40K theo suất chiếu): %', COALESCE(v_reason, 'đủ điều kiện');
+
+    -- 1.4e: COUPLETREAT chỉ cho phòng IMAX
+    v_reason := public.fn_promotion_condition_violation('52311111-1111-4111-8111-111111111104', v_user_std, v_st.id, 2);
+    IF (v_reason IS NULL) <> (v_st.room_type = 'imax') THEN RAISE EXCEPTION 'FAIL: COUPLETREAT xét sai loại phòng!'; END IF;
+    RAISE NOTICE '>>> ĐẠT (COUPLETREAT theo loại phòng): %', COALESCE(v_reason, 'đủ điều kiện');
+
+    -- 1.4f: sp_update_booking chặn gắn VIP25PCT cho khách standard
+    CALL public.sp_insert_booking('TEST_PC_' || to_char(clock_timestamp(), 'HH24MISSMS'), v_user_std, v_st.id,
+                                  250000, 0, 0, NULL, 0, NULL, NULL, v_bk_id);
+    BEGIN
+        CALL public.sp_update_booking(p_booking_id => v_bk_id, p_promotion_id => '52111111-1111-4111-8111-111111111103');
+        RAISE EXCEPTION 'FAIL: sp_update_booking gắn được VIP25PCT cho khách standard!';
+    EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM LIKE 'FAIL:%' THEN RAISE; END IF;
+        RAISE NOTICE '>>> ĐẠT (sp_update_booking chặn VIP25PCT): %', SQLERRM;
+    END;
+
+    -- 1.4g: MOMO30K: thanh toán VNPay bị chặn khi xác nhận, đổi sang MoMo thì xác nhận được
+    CALL public.sp_update_booking(p_booking_id => v_bk_id, p_promotion_id => '52211111-1111-4111-8111-111111111102');
+    INSERT INTO public.payment (booking_id, method, amount, status, paid_at)
+    SELECT id, 'vnpay', final_amount, 'success', now() FROM public.booking WHERE id = v_bk_id
+    RETURNING id INTO v_pay_id;
+    BEGIN
+        CALL public.sp_update_booking(p_booking_id => v_bk_id, p_status => 'confirmed');
+        RAISE EXCEPTION 'FAIL: MOMO30K xác nhận được khi thanh toán bằng VNPay!';
+    EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM LIKE 'FAIL:%' THEN RAISE; END IF;
+        RAISE NOTICE '>>> ĐẠT (MOMO30K chặn thanh toán VNPay): %', SQLERRM;
+    END;
+    UPDATE public.payment SET method = 'momo' WHERE id = v_pay_id;
+    CALL public.sp_update_booking(p_booking_id => v_bk_id, p_status => 'confirmed');
+    SELECT status::TEXT INTO v_status FROM public.booking WHERE id = v_bk_id;
+    IF v_status <> 'confirmed' THEN RAISE EXCEPTION 'FAIL: MOMO30K + MoMo không xác nhận được đơn!'; END IF;
+    RAISE NOTICE '>>> ĐẠT (MOMO30K + thanh toán MoMo được xác nhận)';
 END $$;
 
 

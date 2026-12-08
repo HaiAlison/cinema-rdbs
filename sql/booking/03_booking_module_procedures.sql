@@ -89,6 +89,178 @@ $$;
 
 
 -- =============================================================================
+-- HÀM NỘI BỘ KIỂM TRA ĐIỀU KIỆN ÁP DỤNG KHUYẾN MÃI (PROMOTION_CONDITION)
+-- Trả về NULL nếu đơn đủ điều kiện, ngược lại trả về lý do (tiếng Việt).
+--   p_ticket_count    : số vé của đơn; NULL = bỏ qua điều kiện số vé
+--   p_payment_methods : phương thức của các payment 'success'; NULL = chưa thanh toán, bỏ qua
+--   p_booking_id      : đơn đang xét, được loại trừ khi đếm các đơn khác của khách
+--   p_booking_time    : thời điểm đặt của đơn (xác định "trong ngày", giờ Việt Nam)
+-- Dùng bởi sp_insert_booking, sp_update_booking (gắn mã & xác nhận thanh toán)
+-- và GET /promotions/available (hiển thị lý do chưa đủ điều kiện).
+-- =============================================================================
+-- Tên hiển thị của phương thức thanh toán (dùng trong thông báo lỗi khuyến mãi)
+CREATE OR REPLACE FUNCTION public.fn_payment_method_label(p_method TEXT)
+RETURNS TEXT
+LANGUAGE sql
+IMMUTABLE
+AS $$
+    SELECT CASE p_method
+        WHEN 'momo'         THEN 'Ví MoMo'
+        WHEN 'zalopay'      THEN 'ZaloPay'
+        WHEN 'vnpay'        THEN 'VNPAY'
+        WHEN 'shopeepay'    THEN 'ShopeePay'
+        WHEN 'credit_card'  THEN 'thẻ tín dụng'
+        WHEN 'banking'      THEN 'chuyển khoản'
+        WHEN 'cash'         THEN 'tiền mặt'
+        WHEN 'cgv_giftcard' THEN 'thẻ quà tặng CGV'
+        WHEN 'cgv_point'    THEN 'điểm CGV'
+        ELSE p_method
+    END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.fn_promotion_condition_violation(
+    p_promotion_id    UUID,
+    p_user_id         UUID,
+    p_showtime_id     UUID,
+    p_ticket_count    INT DEFAULT NULL,
+    p_payment_methods TEXT[] DEFAULT NULL,
+    p_booking_id      UUID DEFAULT NULL,
+    p_booking_time    TIMESTAMPTZ DEFAULT now()
+)
+RETURNS TEXT
+LANGUAGE plpgsql
+STABLE
+AS $$
+DECLARE
+    c              public.promotion_condition%ROWTYPE;
+    v_tier         public.membership_tier_enum;
+    v_tier_expiry  DATE;
+    v_start        TIMESTAMPTZ;
+    v_local_start  TIMESTAMP;
+    v_room_type    public.room_room_type_enum;
+    v_weekday      INT;
+    v_start_clock  TIME;
+    v_in_window    BOOLEAN;
+    v_bad_methods  TEXT[];
+    v_today        DATE := (COALESCE(p_booking_time, now()) AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE;
+BEGIN
+    SELECT * INTO c FROM public.promotion_condition WHERE promotion_id = p_promotion_id;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    -- 1. Hạng hội viên (hạng hết hạn được tính như 'standard')
+    IF c.min_tier IS NOT NULL THEN
+        SELECT tier, tier_expiry_date INTO v_tier, v_tier_expiry
+        FROM public.membership
+        WHERE user_id = p_user_id AND deleted_at IS NULL AND is_active IS TRUE;
+
+        IF NOT FOUND THEN
+            RETURN format('Chỉ dành cho hội viên hạng %s trở lên: khách chưa có thẻ thành viên hoặc thẻ đang bị khóa.',
+                          upper(c.min_tier::TEXT));
+        END IF;
+        IF v_tier_expiry IS NOT NULL AND v_tier_expiry < v_today THEN
+            v_tier := 'standard';
+        END IF;
+        IF v_tier < c.min_tier THEN
+            RETURN format('Chỉ dành cho hội viên hạng %s trở lên (hạng hiện tại: %s).',
+                          upper(c.min_tier::TEXT), upper(v_tier::TEXT));
+        END IF;
+    END IF;
+
+    -- 2. Khách mới: chưa có đơn nào đã thanh toán / hoàn tiền / đang giữ chỗ còn hạn
+    IF c.new_customer_only AND EXISTS (
+        SELECT 1 FROM public.booking b
+        WHERE b.user_id = p_user_id
+          AND b.id IS DISTINCT FROM p_booking_id
+          AND b.deleted_at IS NULL
+          AND (b.status IN ('confirmed', 'refunded')
+               OR (b.status = 'pending' AND (b.expire_at IS NULL OR b.expire_at > now())))
+    ) THEN
+        RETURN 'Chỉ dành cho khách hàng mới chưa từng đặt vé.';
+    END IF;
+
+    -- 3. Đơn đầu tiên trong ngày
+    IF c.first_booking_of_day AND EXISTS (
+        SELECT 1 FROM public.booking b
+        WHERE b.user_id = p_user_id
+          AND b.id IS DISTINCT FROM p_booking_id
+          AND b.deleted_at IS NULL
+          AND (b.booking_time AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE = v_today
+          AND (b.status IN ('confirmed', 'refunded')
+               OR (b.status = 'pending' AND (b.expire_at IS NULL OR b.expire_at > now())))
+    ) THEN
+        RETURN 'Chỉ áp dụng cho đơn đầu tiên trong ngày của khách hàng.';
+    END IF;
+
+    -- 4. Số vé tối thiểu
+    IF c.min_tickets IS NOT NULL AND p_ticket_count IS NOT NULL AND p_ticket_count < c.min_tickets THEN
+        RETURN format('Cần tối thiểu %s vé trong đơn (đơn hiện có %s vé).', c.min_tickets, p_ticket_count);
+    END IF;
+
+    -- 5. Điều kiện về suất chiếu: thứ trong tuần, khung giờ, loại phòng
+    IF c.showtime_weekdays IS NOT NULL OR c.showtime_from IS NOT NULL OR c.room_types IS NOT NULL THEN
+        SELECT st.start_time, r.room_type INTO v_start, v_room_type
+        FROM public.showtime st
+        JOIN public.room r ON r.id = st.room_id
+        WHERE st.id = p_showtime_id;
+
+        IF NOT FOUND THEN
+            RETURN 'Không xác định được suất chiếu của đơn để kiểm tra điều kiện khuyến mãi.';
+        END IF;
+
+        v_local_start := v_start AT TIME ZONE 'Asia/Ho_Chi_Minh';
+        v_weekday := EXTRACT(ISODOW FROM v_local_start)::INT;
+        v_start_clock := v_local_start::TIME;
+
+        IF c.showtime_weekdays IS NOT NULL AND NOT (v_weekday = ANY (c.showtime_weekdays)) THEN
+            RETURN format('Chỉ áp dụng cho suất chiếu vào %s.', (
+                SELECT string_agg(CASE d WHEN 7 THEN 'Chủ nhật' ELSE 'Thứ ' || (d + 1) END, ', ' ORDER BY d)
+                FROM unnest(c.showtime_weekdays) AS d
+            ));
+        END IF;
+
+        IF c.showtime_from IS NOT NULL THEN
+            v_in_window := CASE
+                WHEN c.showtime_from < c.showtime_to
+                    THEN v_start_clock >= c.showtime_from AND v_start_clock < c.showtime_to
+                ELSE v_start_clock >= c.showtime_from OR v_start_clock < c.showtime_to
+            END;
+            IF NOT v_in_window THEN
+                RETURN format('Chỉ áp dụng cho suất chiếu bắt đầu từ %s đến trước %s (suất này bắt đầu lúc %s).',
+                              to_char(c.showtime_from, 'HH24:MI'), to_char(c.showtime_to, 'HH24:MI'),
+                              to_char(v_start_clock, 'HH24:MI'));
+            END IF;
+        END IF;
+
+        IF c.room_types IS NOT NULL AND (v_room_type IS NULL OR NOT (v_room_type = ANY (c.room_types))) THEN
+            RETURN format('Chỉ áp dụng cho phòng chiếu %s.', (
+                SELECT string_agg(upper(t::TEXT), ', ') FROM unnest(c.room_types) AS t
+            ));
+        END IF;
+    END IF;
+
+    -- 6. Phương thức thanh toán
+    IF c.payment_methods IS NOT NULL AND p_payment_methods IS NOT NULL THEN
+        SELECT array_agg(DISTINCT m ORDER BY m) INTO v_bad_methods
+        FROM unnest(p_payment_methods) AS m
+        WHERE NOT (m = ANY (c.payment_methods::TEXT[]));
+
+        IF v_bad_methods IS NOT NULL THEN
+            RETURN format('Chỉ áp dụng khi thanh toán bằng %s (đơn đang thanh toán bằng %s).',
+                          (SELECT string_agg(public.fn_payment_method_label(m), ', ')
+                           FROM unnest(c.payment_methods::TEXT[]) AS m),
+                          (SELECT string_agg(public.fn_payment_method_label(m), ', ')
+                           FROM unnest(v_bad_methods) AS m));
+        END IF;
+    END IF;
+
+    RETURN NULL;
+END;
+$$;
+
+
+-- =============================================================================
 -- MỤC 2.1 (1.0 ĐIỂM): STORED PROCEDURES INSERT / UPDATE / DELETE CHO BẢNG BOOKING
 -- =============================================================================
 
@@ -166,6 +338,7 @@ DECLARE
     v_calculated_final NUMERIC(12,2);
     v_now TIMESTAMPTZ := now();
     v_receiver_exists BOOLEAN := FALSE;
+    v_condition_error TEXT;
 BEGIN
     v_has_seats := (p_seat_ids IS NOT NULL AND COALESCE(array_length(p_seat_ids, 1), 0) > 0);
 
@@ -396,6 +569,15 @@ BEGIN
             END IF;
         END IF;
 
+        v_condition_error := public.fn_promotion_condition_violation(
+            p_promotion_id, p_user_id, p_showtime_id,
+            CASE WHEN v_has_seats THEN v_seat_count ELSE NULL END,
+            NULL, NULL, v_now
+        );
+        IF v_condition_error IS NOT NULL THEN
+            RAISE EXCEPTION 'Không đủ điều kiện khuyến mãi: %', v_condition_error;
+        END IF;
+
         IF v_gross_total < COALESCE(v_promo_min_order, 0) THEN
             RAISE EXCEPTION 'Chưa đạt đơn tối thiểu: Tổng đơn (% VNĐ) chưa đạt mức tối thiểu % VNĐ để áp dụng khuyến mãi!',
                 v_gross_total, v_promo_min_order;
@@ -558,6 +740,9 @@ DECLARE
     v_new_final NUMERIC(12,2);
     v_new_points_earned INT;
     v_earned_to_revoke INT := 0;
+    v_ticket_count INT := 0;
+    v_paid_methods TEXT[];
+    v_condition_error TEXT;
     v_now TIMESTAMPTZ := now();
 BEGIN
     IF p_clear_promotion IS TRUE AND p_promotion_id IS NOT NULL THEN
@@ -669,6 +854,17 @@ BEGIN
                     END IF;
                 END IF;
             END IF;
+            SELECT COUNT(*) INTO v_ticket_count
+            FROM public.booking_detail
+            WHERE booking_id = p_booking_id AND deleted_at IS NULL AND status <> 'cancelled';
+
+            v_condition_error := public.fn_promotion_condition_violation(
+                v_target_promo_id, v_booking.user_id, v_booking.showtime_id,
+                v_ticket_count, NULL, p_booking_id, v_booking.booking_time
+            );
+            IF v_condition_error IS NOT NULL THEN
+                RAISE EXCEPTION 'Không đủ điều kiện khuyến mãi: %', v_condition_error;
+            END IF;
             IF v_gross_total < COALESCE(v_promo_min_order, 0) THEN
                 RAISE EXCEPTION 'Chưa đạt đơn tối thiểu: Tổng đơn (% VNĐ) chưa đạt % VNĐ để áp dụng mã này!',
                     v_gross_total, v_promo_min_order;
@@ -748,6 +944,27 @@ BEGIN
             IF v_paid_sum < v_new_final THEN
                 RAISE EXCEPTION 'Lỗi thanh toán: Đơn vé "%" cần thanh toán đủ % VNĐ trước khi chuyển sang "confirmed" (hiện mới thanh toán % VNĐ)!',
                     v_booking.booking_code, v_new_final, v_paid_sum;
+            END IF;
+        END IF;
+
+        -- Kiểm tra lại điều kiện khuyến mãi tại thời điểm thanh toán (kể cả phương thức thanh toán,
+        -- số vé sau khi thêm/bớt ghế, hạng hội viên hiện tại)
+        IF v_target_promo_id IS NOT NULL THEN
+            SELECT COUNT(*) INTO v_ticket_count
+            FROM public.booking_detail
+            WHERE booking_id = p_booking_id AND deleted_at IS NULL AND status <> 'cancelled';
+
+            SELECT COALESCE(array_agg(DISTINCT method::TEXT), ARRAY[]::TEXT[]) INTO v_paid_methods
+            FROM public.payment
+            WHERE booking_id = p_booking_id AND status = 'success' AND deleted_at IS NULL;
+
+            v_condition_error := public.fn_promotion_condition_violation(
+                v_target_promo_id, v_booking.user_id, v_booking.showtime_id,
+                v_ticket_count, v_paid_methods, p_booking_id, v_booking.booking_time
+            );
+            IF v_condition_error IS NOT NULL THEN
+                RAISE EXCEPTION 'Không đủ điều kiện khuyến mãi khi thanh toán đơn "%": %',
+                    v_booking.booking_code, v_condition_error;
             END IF;
         END IF;
     END IF;

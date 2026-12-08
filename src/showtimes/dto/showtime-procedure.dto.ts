@@ -66,6 +66,14 @@ export class CreateShowtimeProcedureDto {
   @IsOptional()
   @IsIn(['upcoming', 'open'], { message: 'status khi tạo mới chỉ được là upcoming hoặc open' })
   status?: string;
+  @ApiPropertyOptional({
+    example: '21111111-1111-4111-8111-111111111101',
+    description: 'ID định dạng chiếu, phải là định dạng phim hỗ trợ (movie_format). Bỏ trống = định dạng phụ thu thấp nhất của phim.',
+  })
+  @EmptyToUndefined()
+  @IsOptional()
+  @IsUUID()
+  format_id?: string;
 }
 
 export class UpdateShowtimeProcedureDto {
@@ -114,6 +122,14 @@ export class UpdateShowtimeProcedureDto {
   @IsOptional()
   @IsBoolean()
   is_active?: boolean;
+  @ApiPropertyOptional({
+    example: '21111111-1111-4111-8111-111111111101',
+    description: 'ID định dạng chiếu, phải là định dạng phim hỗ trợ (movie_format). Bỏ trống = giữ định dạng hiện tại.',
+  })
+  @EmptyToUndefined()
+  @IsOptional()
+  @IsUUID()
+  format_id?: string;
 }
 
 export const SHOWTIME_SORT_FIELDS = [
