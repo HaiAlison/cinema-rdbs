@@ -94,6 +94,7 @@ DECLARE
 
     v_tx_rec RECORD;
     v_simulated_balance INT := 0;
+    v_year_start TIMESTAMPTZ;
     v_error_count INT := 0;
 BEGIN
     -- 1. Validate tham số
@@ -109,17 +110,47 @@ BEGIN
         RAISE EXCEPTION 'Lỗi dữ liệu: Thẻ hội viên ID "%" không tồn tại!', p_membership_id;
     END IF;
 
-    -- 2. Duyệt qua CURSOR với vòng lặp LOOP
+    -- 2. Số dư đầu kỳ (không mặc định 0, vì số dư được chuyển tiếp qua các năm):
+    --    - Có giao dịch trước năm kiểm toán -> balance_after của giao dịch cuối cùng đó.
+    --    - Không có (thẻ mở số dư sẵn / dữ liệu mẫu) -> suy ngược từ giao dịch đầu tiên
+    --      trong năm: balance_after - biến động của chính giao dịch đó.
+    v_year_start := make_timestamptz(p_target_year, 1, 1, 0, 0, 0);
+    SELECT pt.balance_after INTO v_simulated_balance
+    FROM "point_transaction" pt
+    WHERE pt.membership_id = p_membership_id
+      AND pt.created_at < v_year_start
+    ORDER BY pt.created_at DESC
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        SELECT pt.balance_after - CASE
+                   WHEN pt.type IN ('earn', 'bonus', 'refund') THEN ABS(pt.points)
+                   WHEN pt.type IN ('redeem', 'expire') THEN -ABS(pt.points)
+                   ELSE pt.points
+               END
+        INTO v_simulated_balance
+        FROM "point_transaction" pt
+        WHERE pt.membership_id = p_membership_id
+          AND EXTRACT(YEAR FROM pt.created_at) = p_target_year
+        ORDER BY pt.created_at ASC
+        LIMIT 1;
+        v_simulated_balance := COALESCE(v_simulated_balance, 0);
+    END IF;
+
+    -- 3. Duyệt qua CURSOR với vòng lặp LOOP
     OPEN cur_point_tx;
     LOOP
         FETCH cur_point_tx INTO v_tx_rec;
         EXIT WHEN NOT FOUND;
 
         -- Sử dụng cấu trúc IF để tính toán theo từng loại giao dịch
-        IF v_tx_rec.type IN ('earn', 'bonus') THEN
+        -- (cùng quy tắc với trigger trg_fn_update_membership_derived_attributes)
+        IF v_tx_rec.type IN ('earn', 'bonus', 'refund') THEN
             v_simulated_balance := v_simulated_balance + ABS(v_tx_rec.points);
-        ELSIF v_tx_rec.type = 'redeem' THEN
+        ELSIF v_tx_rec.type IN ('redeem', 'expire') THEN
             v_simulated_balance := v_simulated_balance - ABS(v_tx_rec.points);
+        ELSIF v_tx_rec.type = 'adjust' THEN
+            v_simulated_balance := v_simulated_balance + v_tx_rec.points;
         END IF;
 
         -- Kiểm tra nếu số dư tính toán sai khác với số dư ghi nhận (balance_after)

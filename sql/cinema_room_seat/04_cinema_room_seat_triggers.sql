@@ -29,7 +29,35 @@ DECLARE
     v_type_name         VARCHAR(100);
     v_type_active       BOOLEAN;
     v_type_deleted_at   TIMESTAMPTZ;
+    v_active_tickets    INT := 0;
 BEGIN
+    -- 0. Chặn xóa mềm / chuyển phòng một ghế đang có vé còn hiệu lực ở suất chưa kết thúc
+    --    (vé confirmed hoặc đang giữ chỗ pending còn hạn). Nếu không, khách cầm vé cho
+    --    một ghế "không còn tồn tại". Xóa cứng đã bị FK booking_detail -> seat (RESTRICT) chặn.
+    IF TG_OP = 'UPDATE'
+       AND OLD.deleted_at IS NULL
+       AND (NEW.deleted_at IS NOT NULL OR NEW.room_id IS DISTINCT FROM OLD.room_id)
+       AND to_regclass('public.booking_detail') IS NOT NULL
+       AND to_regclass('public.showtime') IS NOT NULL THEN
+        SELECT COUNT(*) INTO v_active_tickets
+        FROM public.booking_detail bd
+        JOIN public.booking b   ON b.id = bd.booking_id
+        JOIN public.showtime st ON st.id = b.showtime_id
+        WHERE bd.seat_id = OLD.id
+          AND bd.deleted_at IS NULL
+          AND bd.status = 'active'
+          AND b.deleted_at IS NULL
+          AND (b.status = 'confirmed'
+               OR (b.status = 'pending' AND (b.expire_at IS NULL OR b.expire_at > now())))
+          AND st.deleted_at IS NULL
+          AND st.status IN ('upcoming', 'open', 'full');
+
+        IF v_active_tickets > 0 THEN
+            RAISE EXCEPTION 'VI PHẠM NGHIỆP VỤ: Ghế %-% đang có % vé còn hiệu lực ở suất chiếu chưa kết thúc, không thể xóa hoặc chuyển phòng! Hãy hủy/hoàn vé trước.',
+                OLD."row", OLD.col, v_active_tickets;
+        END IF;
+    END IF;
+
     -- Nếu đang xóa mềm ghế thì bỏ qua kiểm tra tương thích
     IF NEW.deleted_at IS NOT NULL THEN
         RETURN NEW;
@@ -93,6 +121,24 @@ DECLARE
     v_cinema_deleted_at TIMESTAMPTZ;
     v_bad_count         INT := 0;
 BEGIN
+    -- 0. Chặn xóa mềm phòng còn suất chiếu chưa kết thúc (upcoming/open/full).
+    --    Xóa cứng đã bị FK showtime -> room chặn; xóa mềm thì không, khiến suất chiếu
+    --    và vé đã bán bị "treo" trong một phòng không còn tồn tại.
+    IF TG_OP = 'UPDATE'
+       AND OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL
+       AND to_regclass('public.showtime') IS NOT NULL THEN
+        SELECT COUNT(*) INTO v_bad_count
+        FROM public.showtime st
+        WHERE st.room_id = NEW.id
+          AND st.deleted_at IS NULL
+          AND st.status IN ('upcoming', 'open', 'full');
+
+        IF v_bad_count > 0 THEN
+            RAISE EXCEPTION 'VI PHẠM NGHIỆP VỤ: Phòng "%" còn % suất chiếu chưa kết thúc (upcoming/open/full), không thể xóa! Hãy hủy hoặc xóa các suất chiếu trước.',
+                NEW.name, v_bad_count;
+        END IF;
+    END IF;
+
     -- Nếu đang xóa mềm phòng thì không cần kiểm tra tương thích ghế
     IF NEW.deleted_at IS NOT NULL THEN
         RETURN NEW;

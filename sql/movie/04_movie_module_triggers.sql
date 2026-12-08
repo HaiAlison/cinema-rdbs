@@ -227,6 +227,34 @@ BEFORE INSERT OR UPDATE OF status, release_date, end_date, deleted_at ON public.
 FOR EACH ROW
 EXECUTE FUNCTION public.fn_trg_sync_movie_is_now_showing();
 
+-- is_now_showing phụ thuộc NGÀY HIỆN TẠI, nên trigger trên chỉ đúng tại thời điểm ghi.
+-- Hàm này tính lại cho mọi phim khi sang ngày mới (backend gọi định kỳ qua
+-- ShowtimeMaintenanceService). Trả về số phim được cập nhật.
+CREATE OR REPLACE FUNCTION public.fn_refresh_movie_now_showing()
+RETURNS INT
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_today DATE := (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE;
+    v_count INT;
+BEGIN
+    UPDATE public.movie m
+    SET is_now_showing = v.expected
+    FROM (
+        SELECT id,
+               (deleted_at IS NULL
+                AND status = 'now_showing'
+                AND release_date <= v_today
+                AND (end_date IS NULL OR end_date >= v_today)) AS expected
+        FROM public.movie
+    ) v
+    WHERE m.id = v.id
+      AND m.is_now_showing IS DISTINCT FROM v.expected;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    RETURN v_count;
+END;
+$$;
+
 
 CREATE OR REPLACE FUNCTION public.fn_helper_recalc_movie_format_stats(
     p_movie_id UUID

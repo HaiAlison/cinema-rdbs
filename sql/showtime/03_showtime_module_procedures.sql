@@ -15,8 +15,9 @@
 
 -- -----------------------------------------------------------------------------
 -- 0a. Số ghế đã bán/giữ của một suất = số booking_detail còn hiệu lực (active/used)
--- thuộc booking pending/confirmed. Đặt ở file 03 (không phải 04) để sp_delete_showtime
--- chạy độc lập được; file 04 (trigger) và 05 (function) dùng lại hàm này.
+-- thuộc booking confirmed, hoặc pending CÒN HẠN giữ chỗ (expire_at > now()) - cùng quy tắc
+-- với trigger chống trùng ghế của module Booking. Đặt ở file 03 (không phải 04) để
+-- sp_delete_showtime chạy độc lập được; file 04 (trigger) và 05 (function) dùng lại hàm này.
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION fn_showtime_sold_seats(p_showtime_id UUID)
 RETURNS INT
@@ -27,7 +28,33 @@ LANGUAGE sql STABLE AS $$
     WHERE b.showtime_id = p_showtime_id
       AND b.deleted_at IS NULL AND bd.deleted_at IS NULL
       AND bd.status IN ('active', 'used')
-      AND b.status IN ('pending', 'confirmed');
+      AND (
+          b.status = 'confirmed'
+          OR (b.status = 'pending' AND (b.expire_at IS NULL OR b.expire_at > now()))
+      );
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 0c. Đóng các suất đã chiếu xong: upcoming/open/full có end_time <= now() -> 'ended'.
+-- Không có gì khác tự chuyển suất sang 'ended', nên backend gọi hàm này định kỳ
+-- (ShowtimeMaintenanceService). Nếu không, suất cũ kẹt ở 'open' và chặn
+-- sp_delete_movie / sp_update_cinema (ngưng rạp) / thống kê.
+-- Trả về số suất vừa được đóng.
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fn_close_finished_showtimes()
+RETURNS INT
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_count INT;
+BEGIN
+    UPDATE showtime
+    SET status = 'ended', status_before_full = NULL, updated_at = now()
+    WHERE deleted_at IS NULL
+      AND status IN ('upcoming', 'open', 'full')
+      AND end_time <= now();
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    RETURN v_count;
+END;
 $$;
 
 -- -----------------------------------------------------------------------------

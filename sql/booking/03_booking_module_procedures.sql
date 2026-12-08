@@ -106,7 +106,7 @@ $$;
 --     min_order_value, trần theo PERCENTAGE/FIXED_AMOUNT/FREE_COMBO & tăng used_count
 --   - Chọn ghế trực tiếp (p_seat_ids): nếu truyền danh sách ghế, tự tính ticket_total
 --     theo showtime.base_price + seat_type.surcharge, tạo booking_detail tương ứng
---     và kích hoạt các trigger chống trùng ghế, quá sức chứa & không hở 1 ghế lẻ
+--     và kích hoạt các trigger chống trùng ghế & không hở 1 ghế lẻ
 -- -----------------------------------------------------------------------------
 -- Xóa signature cũ (10 tham số) trước khi tạo bản mới có p_seat_ids để tránh overload mơ hồ
 DROP PROCEDURE IF EXISTS public.sp_insert_booking(
@@ -239,8 +239,8 @@ BEGIN
     END IF;
 
     SELECT st.status::TEXT, st.start_time, st.room_id, st.base_price,
-           COALESCE(to_jsonb(m)->>'title', to_jsonb(m)->>'name'),
-           upper(trim(COALESCE(to_jsonb(m)->>'age_rating', to_jsonb(m)->>'rated', 'P')))
+           m.title::TEXT,
+           upper(trim(m.age_rating))
     INTO v_showtime_status, v_showtime_start, v_showtime_room_id, v_showtime_base_price,
          v_movie_title, v_movie_rated
     FROM public.showtime st
@@ -460,7 +460,7 @@ BEGIN
     );
 
     -- 9. Tạo BOOKING_DETAIL tương ứng nếu có truyền danh sách ghế p_seat_ids
-    --    (Kích hoạt trực tiếp trigger chống trùng ghế, quá sức chứa, không hở 1 ghế lẻ & dẫn xuất)
+    --    (Kích hoạt trực tiếp trigger chống trùng ghế, không hở 1 ghế lẻ & dẫn xuất)
     IF v_has_seats THEN
         v_ticket_no := 0;
         FOR v_seat_id IN
@@ -498,9 +498,10 @@ BEGIN
     -- 10. Ghi giao dịch đổi điểm vào point_transaction nếu có dùng điểm (kích hoạt trigger Module 1)
     IF COALESCE(p_points_used, 0) > 0 AND to_regclass('public.point_transaction') IS NOT NULL THEN
         INSERT INTO public.point_transaction (
-            id, membership_id, type, points, balance_after, created_at
+            id, membership_id, type, points, balance_after, reference_id, created_at
         ) VALUES (
-            public.uuid_generate_v4(), v_membership_id, 'redeem', p_points_used, 0, v_now
+            public.uuid_generate_v4(), v_membership_id, 'redeem', p_points_used, 0,
+            p_new_booking_id::TEXT, clock_timestamp()
         );
     END IF;
 
@@ -556,6 +557,7 @@ DECLARE
     v_paid_sum NUMERIC(14,2) := 0;
     v_new_final NUMERIC(12,2);
     v_new_points_earned INT;
+    v_earned_to_revoke INT := 0;
     v_now TIMESTAMPTZ := now();
 BEGIN
     IF p_clear_promotion IS TRUE AND p_promotion_id IS NOT NULL THEN
@@ -750,8 +752,9 @@ BEGIN
         END IF;
     END IF;
 
-    -- 6. Cập nhật số lượt used_count cho khuyến mãi nếu có thay đổi hoặc hủy đơn
-    IF v_booking.status = 'pending' AND v_target_status IN ('cancelled', 'expired') THEN
+    -- 6. Cập nhật số lượt used_count cho khuyến mãi nếu có thay đổi, hủy hoặc hoàn tiền đơn
+    IF (v_booking.status = 'pending' AND v_target_status IN ('cancelled', 'expired'))
+       OR (v_booking.status = 'confirmed' AND v_target_status = 'refunded') THEN
         IF v_booking.promotion_id IS NOT NULL THEN
             UPDATE public.promotion
             SET used_count = GREATEST(0, used_count - 1), updated_at = v_now
@@ -799,26 +802,71 @@ BEGIN
           AND deleted_at IS NULL;
     END IF;
 
+    -- 8b. Hoàn tiền: đánh dấu các giao dịch thanh toán thành công của đơn là 'refunded'
+    --     (để fn_reconcile_daily_booking_payments đối soát đúng đơn refunded)
+    IF v_booking.status = 'confirmed' AND v_target_status = 'refunded' THEN
+        UPDATE public.payment
+        SET status = 'refunded'::public.payment_status_enum,
+            updated_at = v_now
+        WHERE booking_id = p_booking_id
+          AND status = 'success'::public.payment_status_enum
+          AND deleted_at IS NULL;
+    END IF;
+
     -- 9. Đồng bộ điểm sang POINT_TRANSACTION (Module 1 sql/user)
+    --    Hoàn điểm đã đổi dùng type 'refund' (KHÔNG dùng 'bonus': 'bonus' được cộng vào
+    --    total_points_earned và sẽ nâng hạng thẻ sai mỗi lần hủy đơn).
+    --    created_at = clock_timestamp() để các giao dịch trong cùng 1 lệnh có thứ tự rõ ràng
+    --    (fn_audit_user_point_history duyệt theo created_at).
     IF to_regclass('public.point_transaction') IS NOT NULL AND v_membership_id IS NOT NULL THEN
         IF v_booking.status = 'pending' AND v_target_status IN ('cancelled', 'expired') THEN
             IF v_booking.points_used > 0 THEN
-                INSERT INTO public.point_transaction (id, membership_id, type, points, balance_after, created_at)
-                VALUES (public.uuid_generate_v4(), v_membership_id, 'bonus', v_booking.points_used, 0, v_now);
+                INSERT INTO public.point_transaction (id, membership_id, type, points, balance_after, reference_id, note, created_at)
+                VALUES (public.uuid_generate_v4(), v_membership_id, 'refund', v_booking.points_used, 0,
+                        p_booking_id::TEXT, 'Hoàn điểm đã đổi do đơn ' || v_target_status, clock_timestamp());
+            END IF;
+        ELSIF v_booking.status = 'confirmed' AND v_target_status = 'refunded' THEN
+            -- (a) Trả lại điểm khách đã dùng để giảm giá
+            IF v_booking.points_used > 0 THEN
+                INSERT INTO public.point_transaction (id, membership_id, type, points, balance_after, reference_id, note, created_at)
+                VALUES (public.uuid_generate_v4(), v_membership_id, 'refund', v_booking.points_used, 0,
+                        p_booking_id::TEXT, 'Hoàn điểm đã đổi do hoàn tiền đơn', clock_timestamp());
+            END IF;
+
+            -- (b) Thu hồi điểm đã tích từ đơn này (chỉ phần đã thực sự cộng qua 'earn' của đơn,
+            --     và không vượt số dư hiện có để không vi phạm chk_membership_points_non_negative)
+            SELECT COALESCE(SUM(points), 0) INTO v_earned_to_revoke
+            FROM public.point_transaction
+            WHERE membership_id = v_membership_id
+              AND type = 'earn'
+              AND reference_id = p_booking_id::TEXT;
+
+            SELECT cgv_points INTO v_user_points
+            FROM public.membership
+            WHERE id = v_membership_id;
+
+            v_earned_to_revoke := LEAST(v_earned_to_revoke, COALESCE(v_user_points, 0));
+            IF v_earned_to_revoke > 0 THEN
+                INSERT INTO public.point_transaction (id, membership_id, type, points, balance_after, reference_id, note, created_at)
+                VALUES (public.uuid_generate_v4(), v_membership_id, 'adjust', -v_earned_to_revoke, 0,
+                        p_booking_id::TEXT, 'Thu hồi điểm tích lũy do hoàn tiền đơn', clock_timestamp());
             END IF;
         ELSE
             IF v_points_delta > 0 THEN
-                INSERT INTO public.point_transaction (id, membership_id, type, points, balance_after, created_at)
-                VALUES (public.uuid_generate_v4(), v_membership_id, 'redeem', v_points_delta, 0, v_now);
+                INSERT INTO public.point_transaction (id, membership_id, type, points, balance_after, reference_id, created_at)
+                VALUES (public.uuid_generate_v4(), v_membership_id, 'redeem', v_points_delta, 0,
+                        p_booking_id::TEXT, clock_timestamp());
             ELSIF v_points_delta < 0 THEN
-                INSERT INTO public.point_transaction (id, membership_id, type, points, balance_after, created_at)
-                VALUES (public.uuid_generate_v4(), v_membership_id, 'bonus', ABS(v_points_delta), 0, v_now);
+                INSERT INTO public.point_transaction (id, membership_id, type, points, balance_after, reference_id, created_at)
+                VALUES (public.uuid_generate_v4(), v_membership_id, 'refund', ABS(v_points_delta), 0,
+                        p_booking_id::TEXT, clock_timestamp());
             END IF;
 
             IF v_booking.status = 'pending' AND v_target_status = 'confirmed'
                AND v_membership_active IS TRUE AND v_new_points_earned > 0 THEN
-                INSERT INTO public.point_transaction (id, membership_id, type, points, balance_after, created_at)
-                VALUES (public.uuid_generate_v4(), v_membership_id, 'earn', v_new_points_earned, 0, v_now);
+                INSERT INTO public.point_transaction (id, membership_id, type, points, balance_after, reference_id, created_at)
+                VALUES (public.uuid_generate_v4(), v_membership_id, 'earn', v_new_points_earned, 0,
+                        p_booking_id::TEXT, clock_timestamp());
             END IF;
         END IF;
     END IF;
@@ -894,8 +942,9 @@ BEGIN
             WHERE user_id = v_booking.user_id AND deleted_at IS NULL;
 
             IF v_membership_id IS NOT NULL THEN
-                INSERT INTO public.point_transaction (id, membership_id, type, points, balance_after, created_at)
-                VALUES (public.uuid_generate_v4(), v_membership_id, 'bonus', v_booking.points_used, 0, v_now);
+                INSERT INTO public.point_transaction (id, membership_id, type, points, balance_after, reference_id, note, created_at)
+                VALUES (public.uuid_generate_v4(), v_membership_id, 'refund', v_booking.points_used, 0,
+                        p_booking_id::TEXT, 'Hoàn điểm đã đổi do xóa đơn', clock_timestamp());
             END IF;
         END IF;
     END IF;
@@ -987,7 +1036,7 @@ BEGIN
             b.showtime_id,
             c.name AS cinema_name,
             r.name AS room_name,
-            COALESCE(to_jsonb(m)->>'title', to_jsonb(m)->>'name') AS movie_title,
+            m.title::TEXT AS movie_title,
             st.start_time AS show_time,
             b.promotion_id,
             p.code AS promotion_code,
@@ -1023,7 +1072,7 @@ BEGIN
               OR lower(b.booking_code) LIKE v_search_pattern
               OR lower(u.name) LIKE v_search_pattern
               OR lower(u.phone) LIKE v_search_pattern
-              OR lower(COALESCE(to_jsonb(m)->>'title', to_jsonb(m)->>'name', '')) LIKE v_search_pattern
+              OR lower(m.title) LIKE v_search_pattern
               OR lower(c.name) LIKE v_search_pattern
           )
         ORDER BY
@@ -1070,7 +1119,7 @@ BEGIN
     OPEN p_refcursor FOR
         SELECT
             st.id AS showtime_id,
-            COALESCE(to_jsonb(m)->>'title', to_jsonb(m)->>'name') AS movie_title,
+            m.title::TEXT AS movie_title,
             c.name AS cinema_name,
             r.name AS room_name,
             st.start_time,
@@ -1094,9 +1143,9 @@ BEGIN
           AND (
               p_movie_name IS NULL
               OR length(trim(p_movie_name)) = 0
-              OR COALESCE(to_jsonb(m)->>'title', to_jsonb(m)->>'name', '') ILIKE '%' || trim(p_movie_name) || '%'
+              OR m.title ILIKE '%' || trim(p_movie_name) || '%'
           )
-        GROUP BY st.id, COALESCE(to_jsonb(m)->>'title', to_jsonb(m)->>'name'), c.name, r.name, st.start_time
+        GROUP BY st.id, m.title::TEXT, c.name, r.name, st.start_time
         HAVING COALESCE(SUM(b.final_amount), 0) >= COALESCE(p_min_revenue, 0)
         ORDER BY total_revenue DESC, st.start_time ASC;
 END;

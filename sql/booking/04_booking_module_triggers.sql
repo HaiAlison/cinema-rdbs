@@ -31,8 +31,6 @@ DECLARE
     v_seat_row VARCHAR(10);
     v_seat_col VARCHAR(10);
     v_conflict_booking_code VARCHAR(50);
-    v_room_capacity INT := 0;
-    v_booked_in_showtime INT := 0;
     v_lock_acquired BOOLEAN;
 BEGIN
     IF NEW.status = 'cancelled' OR NEW.deleted_at IS NOT NULL THEN
@@ -133,29 +131,9 @@ BEGIN
             v_seat_row, v_seat_col, v_conflict_booking_code;
     END IF;
 
-    -- 5. Kiểm tra sức chứa vật lý phòng chiếu
-    SELECT COUNT(*) INTO v_room_capacity
-    FROM public.seat
-    WHERE room_id = v_showtime_room_id
-      AND deleted_at IS NULL;
-
-    SELECT COUNT(*) INTO v_booked_in_showtime
-    FROM public.booking_detail bd
-    JOIN public.booking b ON bd.booking_id = b.id
-    WHERE b.showtime_id = v_showtime_id
-      AND bd.status <> 'cancelled'
-      AND bd.deleted_at IS NULL
-      AND b.deleted_at IS NULL
-      AND bd.id IS DISTINCT FROM NEW.id
-      AND (
-          b.status = 'confirmed'
-          OR (b.status = 'pending' AND (b.expire_at IS NULL OR b.expire_at > now()))
-      );
-
-    IF v_booked_in_showtime >= v_room_capacity THEN
-        RAISE EXCEPTION 'QUÁ SỨC CHỨA PHÒNG CHIẾU: Suất chiếu đã hết chỗ (%/% ghế đã được phát hành)!',
-            v_booked_in_showtime, v_room_capacity;
-    END IF;
+    -- (Không cần đếm "quá sức chứa": mỗi vé phải là 1 ghế thật của đúng phòng (bước 3)
+    --  và không ghế nào được giữ 2 lần trong cùng suất (bước 4), nên số vé hiệu lực
+    --  không thể vượt số ghế của phòng.)
 
     RETURN NEW;
 END;
@@ -305,6 +283,16 @@ BEGIN
         IF NEW.deleted_at IS NOT NULL OR NEW.status NOT IN ('pending', 'confirmed') THEN
             RETURN NULL;
         END IF;
+        -- Chỉ kiểm tra khi đơn chuyển từ KHÔNG hiệu lực -> hiệu lực (khôi phục, gia hạn đơn
+        -- đã quá hạn) hoặc đổi suất chiếu. Đơn đang giữ ghế hợp lệ mà chỉ chuyển
+        -- pending -> confirmed (thanh toán) thì KHÔNG kiểm tra lại: ghế lẻ có thể do khách
+        -- khác vừa hủy vé tạo ra, không được làm hỏng giao dịch thanh toán của đơn này.
+        IF OLD.deleted_at IS NULL
+           AND OLD.status IN ('pending', 'confirmed')
+           AND NOT (OLD.status = 'pending' AND OLD.expire_at IS NOT NULL AND OLD.expire_at <= now())
+           AND OLD.showtime_id = NEW.showtime_id THEN
+            RETURN NULL;
+        END IF;
         v_booking := NEW;
     END IF;
 
@@ -448,14 +436,16 @@ DECLARE
     v_points_used INT := 0;
     v_final_amount NUMERIC(12,2) := 0;
     v_points_earned INT := 0;
+    v_promotion_id UUID;
+    v_min_order NUMERIC(12,2);
 BEGIN
     IF current_setting('app.seeding_mode', true) = 'on' THEN
         RETURN;
     END IF;
 
     -- Khóa dòng booking bằng FOR UPDATE để tránh lost update khi booking_detail & booking_combo ghi đồng thời
-    SELECT (deleted_at IS NOT NULL), status, COALESCE(discount_amount, 0), COALESCE(points_used, 0)
-    INTO v_is_deleted, v_status, v_discount, v_points_used
+    SELECT (deleted_at IS NOT NULL), status, COALESCE(discount_amount, 0), COALESCE(points_used, 0), promotion_id
+    INTO v_is_deleted, v_status, v_discount, v_points_used, v_promotion_id
     FROM public.booking
     WHERE id = p_booking_id
     FOR UPDATE;
@@ -481,6 +471,25 @@ BEGIN
     WHERE booking_id = p_booking_id
       AND deleted_at IS NULL;
 
+    -- Bước 2b: Tính lại mức giảm giá theo tổng mới (đơn đổi ghế / combo sau khi đã áp mã).
+    --   - Chỉ áp dụng cho đơn pending (đơn confirmed giữ nguyên snapshot tài chính).
+    --   - Chưa đạt min_order_value -> giảm 0 (mã vẫn gắn với đơn, tự áp lại khi đủ điều kiện).
+    --   - Đạt điều kiện -> giảm đúng mức trần hiện tại (vd: mã free_combo chỉ có tác dụng
+    --     sau khi khách đã thêm combo; mã % theo tổng mới).
+    IF v_promotion_id IS NOT NULL AND v_status = 'pending' THEN
+        SELECT COALESCE(min_order_value, 0) INTO v_min_order
+        FROM public.promotion
+        WHERE id = v_promotion_id;
+
+        IF (v_ticket_total + v_combo_total) < COALESCE(v_min_order, 0) THEN
+            v_discount := 0;
+        ELSE
+            v_discount := public.fn_calc_promotion_max_discount(
+                v_promotion_id, v_ticket_total + v_combo_total, v_combo_total
+            );
+        END IF;
+    END IF;
+
     -- Bước 3: Tính thuộc tính dẫn xuất A (final_amount) từ B1 & B2 vừa tính
     v_final_amount := GREATEST(0, (v_ticket_total + v_combo_total) - v_discount - (v_points_used * 1000));
     v_points_earned := FLOOR(v_final_amount * 0.05 / 1000);
@@ -488,6 +497,7 @@ BEGIN
     UPDATE public.booking
     SET ticket_total  = v_ticket_total,
         combo_total   = v_combo_total,
+        discount_amount = v_discount,
         final_amount  = v_final_amount,
         points_earned = v_points_earned,
         updated_at    = now()
@@ -495,7 +505,9 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE OR REPLACE FUNCTION public.fn_trg_sync_detail_totals()
+-- Một hàm trigger dùng chung cho booking_detail (B1) và booking_combo (B2):
+-- cả hai bảng đều có cột booking_id nên thân hàm giống hệt nhau.
+CREATE OR REPLACE FUNCTION public.fn_trg_sync_booking_totals()
 RETURNS TRIGGER AS $$
 DECLARE
     v_target_booking_id UUID;
@@ -516,30 +528,18 @@ CREATE TRIGGER TRG_sync_booking_ticket_total
 AFTER INSERT OR UPDATE OF price, status, deleted_at, booking_id OR DELETE
 ON public.booking_detail
 FOR EACH ROW
-EXECUTE FUNCTION public.fn_trg_sync_detail_totals();
-
-CREATE OR REPLACE FUNCTION public.fn_trg_sync_combo_totals()
-RETURNS TRIGGER AS $$
-DECLARE
-    v_target_booking_id UUID;
-BEGIN
-    v_target_booking_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.booking_id ELSE NEW.booking_id END;
-    PERFORM public.fn_recalculate_booking_totals(v_target_booking_id);
-
-    IF TG_OP = 'UPDATE' AND OLD.booking_id <> NEW.booking_id THEN
-        PERFORM public.fn_recalculate_booking_totals(OLD.booking_id);
-    END IF;
-
-    RETURN NULL;
-END;
-$$ LANGUAGE plpgsql;
+EXECUTE FUNCTION public.fn_trg_sync_booking_totals();
 
 DROP TRIGGER IF EXISTS TRG_sync_booking_combo_total ON public.booking_combo;
 CREATE TRIGGER TRG_sync_booking_combo_total
 AFTER INSERT OR UPDATE OF subtotal, quantity, unit_price, deleted_at, booking_id OR DELETE
 ON public.booking_combo
 FOR EACH ROW
-EXECUTE FUNCTION public.fn_trg_sync_combo_totals();
+EXECUTE FUNCTION public.fn_trg_sync_booking_totals();
+
+-- Dọn 2 hàm trùng lặp của phiên bản cũ (không còn trigger nào dùng)
+DROP FUNCTION IF EXISTS public.fn_trg_sync_detail_totals();
+DROP FUNCTION IF EXISTS public.fn_trg_sync_combo_totals();
 
 -- Bao phủ cả INSERT trực tiếp & UPDATE trên public.booking (đồng bộ booking_time <-> created_at)
 CREATE OR REPLACE FUNCTION public.fn_trg_sync_booking_derived_fields()

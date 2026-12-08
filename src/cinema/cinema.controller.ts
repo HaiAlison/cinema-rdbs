@@ -65,7 +65,7 @@ export class CinemaController {
     @Param('id', ParseUUIDPipe) id: string,
     @Query() query: DeleteCinemaQueryDto,
   ) {
-    return this.cinemaService.deleteCinema(id, query.hard_delete ?? true);
+    return this.cinemaService.deleteCinema(id, query.hard_delete ?? false);
   }
 
   // --- MỤC 2.3: QUERY STORED PROCEDURES (REFCURSOR) ---

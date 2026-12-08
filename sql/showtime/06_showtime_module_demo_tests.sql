@@ -430,23 +430,23 @@ DO $$
 DECLARE
     c_st CONSTANT UUID := 'a2000000-0000-0000-0000-000000000007';
     c_bk CONSTANT UUID := 'b2000000-0000-0000-0000-000000000007';
-    v_movie UUID; v_room UUID; v_user UUID; v_seat RECORD; v_other UUID[]; s RECORD;
+    v_movie UUID; v_room UUID; v_user UUID; v_one_ticket UUID; s RECORD;
 BEGIN
     SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND status IN ('now_showing', 'coming_soon') AND duration_minutes <= 180 ORDER BY duration_minutes LIMIT 1;
     SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
     SELECT id INTO v_user  FROM users WHERE deleted_at IS NULL ORDER BY code LIMIT 1;
-    SELECT s2.id, s2."row" || s2."col" AS label INTO v_seat FROM seat s2
-    WHERE s2.room_id = v_room AND s2.deleted_at IS NULL ORDER BY s2."row", s2."col"::INT LIMIT 1;
     INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price)
     VALUES (c_st, v_movie, v_room, TIMESTAMPTZ '2027-02-15 10:00+07', TIMESTAMPTZ '2027-02-15 13:00+07', 'vi', 'upcoming', 90000);
     INSERT INTO booking (id, booking_code, user_id, showtime_id, ticket_total, final_amount, status)
     VALUES (c_bk, 'BK-DEMO-67', v_user, c_st, 90000, 90000, 'pending');
-    INSERT INTO booking_detail (id, booking_id, ticket_no, seat_id, seat_label, seat_type, price, status)
-    VALUES ('d2000000-0000-0000-0000-000000000067', c_bk, 1, v_seat.id, v_seat.label, 'standard', 90000, 'active');
 
-    -- hết ghế: tạm xóa mềm mọi ghế khác của phòng
-    SELECT array_agg(id) INTO v_other FROM seat WHERE room_id = v_room AND deleted_at IS NULL AND id <> v_seat.id;
-    UPDATE seat SET deleted_at = now() WHERE id = ANY(v_other);
+    -- hết ghế: đặt TẤT CẢ ghế của phòng cho suất này
+    -- (không xóa mềm ghế: trigger chặn xóa ghế đang có vé ở suất khác)
+    INSERT INTO booking_detail (booking_id, ticket_no, seat_id, seat_label, seat_type, price, status)
+    SELECT c_bk, ROW_NUMBER() OVER (ORDER BY s2."row", s2."col"::INT), s2.id, s2."row" || s2."col",
+           'standard', 90000, 'active'
+    FROM seat s2
+    WHERE s2.room_id = v_room AND s2.deleted_at IS NULL;
     SELECT status::TEXT AS st, status_before_full::TEXT AS bf, available_seats AS av, base_price AS price INTO s FROM showtime WHERE id = c_st;
     RAISE NOTICE '6.7a Hết ghế: status=%, nhớ trạng thái cũ=%, available_seats=% -> %', s.st, s.bf, s.av,
                  CASE WHEN s.st = 'full' AND s.bf = 'upcoming' AND s.av = 0 THEN 'ĐẠT' ELSE 'LỖI' END;
@@ -459,8 +459,9 @@ BEGIN
     RAISE NOTICE '6.7b Sửa giá khi đang full: status=% (kỳ vọng full), base_price=% (kỳ vọng 120000) -> %', s.st, s.price,
                  CASE WHEN s.st = 'full' AND s.price = 120000 THEN 'ĐẠT' ELSE 'LỖI' END;
 
-    -- ghế trống trở lại -> về đúng 'upcoming'
-    UPDATE seat SET deleted_at = NULL WHERE id = ANY(v_other);
+    -- ghế trống trở lại (hủy 1 vé) -> về đúng 'upcoming'
+    SELECT id INTO v_one_ticket FROM booking_detail WHERE booking_id = c_bk ORDER BY ticket_no LIMIT 1;
+    UPDATE booking_detail SET status = 'cancelled' WHERE id = v_one_ticket;
     SELECT status::TEXT AS st, status_before_full::TEXT AS bf INTO s FROM showtime WHERE id = c_st;
     RAISE NOTICE '6.7c Có ghế trở lại: status=% (kỳ vọng upcoming) -> %', s.st,
                  CASE WHEN s.st = 'upcoming' AND s.bf IS NULL THEN 'ĐẠT' ELSE 'LỖI' END;

@@ -240,12 +240,14 @@ export class UsersService {
     return await this.userRepository.save(user);
   }
 
+  // Xóa luôn đi qua sp_delete_user (BTL2: thao tác xóa phải gọi stored procedure) để
+  // áp đúng quy tắc chặn xóa (còn điểm, còn vé hiệu lực) và khóa luôn thẻ hội viên.
   async delete(id: string): Promise<void> {
     const user = await this.userRepository.findOne({ where: { id } });
     if (!user) {
       throw new NotFoundException(`User with ID ${id} not found`);
     }
-    await this.userRepository.softDelete(id);
+    await this.deleteUserViaProcedure(id);
   }
 
   async findByEmail(

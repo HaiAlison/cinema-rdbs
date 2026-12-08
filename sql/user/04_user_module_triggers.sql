@@ -29,8 +29,8 @@ DECLARE
     v_current_points INT;
     v_member_code VARCHAR;
 BEGIN
-    -- Chỉ kiểm tra khi giao dịch là loại trừ điểm (redeem)
-    IF NEW.type = 'redeem' THEN
+    -- Kiểm tra mọi giao dịch làm GIẢM điểm: redeem, expire, adjust âm
+    IF NEW.type IN ('redeem', 'expire') OR (NEW.type = 'adjust' AND NEW.points < 0) THEN
         -- Đảm bảo điểm trừ phải là giá trị âm hoặc giá trị trừ hợp lệ
         -- Lấy số dư điểm hiện tại của hội viên từ bảng membership
         SELECT "cgv_points", "member_code" 
@@ -89,9 +89,17 @@ DECLARE
     v_new_cgv_points INT;
     v_new_tier "public"."membership_tier_enum";
 BEGIN
-    -- Xác định số điểm tăng (+) hoặc giảm (-)
-    IF NEW.type = 'redeem' THEN
+    -- Xác định số điểm tăng (+) hoặc giảm (-) theo loại giao dịch:
+    --   earn / bonus / refund : cộng ABS(points) vào số dư
+    --   redeem / expire       : trừ ABS(points) khỏi số dư
+    --   adjust                : điều chỉnh có dấu (points âm = trừ, dương = cộng)
+    -- Chỉ earn / bonus được cộng vào tổng tích lũy trọn đời (total_points_earned);
+    -- refund (hoàn điểm đã đổi) KHÔNG được tính, để hủy đơn không làm tăng hạng thẻ.
+    -- adjust âm (vd: thu hồi điểm đã tích của đơn hoàn tiền) trừ cả tổng tích lũy.
+    IF NEW.type IN ('redeem', 'expire') THEN
         v_point_change := -ABS(NEW.points);
+    ELSIF NEW.type = 'adjust' THEN
+        v_point_change := NEW.points;
     ELSE
         v_point_change := ABS(NEW.points);
     END IF;
@@ -104,8 +112,9 @@ BEGIN
         -- Cập nhật số dư điểm khả dụng
         "cgv_points" = "cgv_points" + v_point_change,
         -- Nếu là tích lũy điểm mới thì cộng dồn vào tổng điểm tích lũy trọn đời
-        "total_points_earned" = CASE 
+        "total_points_earned" = CASE
             WHEN NEW.type IN ('earn', 'bonus') THEN "total_points_earned" + ABS(NEW.points)
+            WHEN NEW.type = 'adjust' AND NEW.points < 0 THEN GREATEST(0, "total_points_earned" + NEW.points)
             ELSE "total_points_earned"
         END,
         "updated_at" = now()

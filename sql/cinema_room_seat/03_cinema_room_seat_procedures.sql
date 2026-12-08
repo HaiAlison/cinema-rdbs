@@ -279,19 +279,19 @@ $$;
 --         suất chiếu chưa xóa mềm st.deleted_at IS NULL; xóa cứng kiểm tra mọi bản ghi).
 --     (3) Cụm rạp có ghế đã phát sinh vé trong BOOKING_DETAIL (khi xóa cứng).
 --   * Hỗ trợ cả 2 chế độ:
---     - p_hard_delete = TRUE  (mặc định): xóa cứng tường minh theo thứ tự seat -> room -> cinema.
---     - p_hard_delete = FALSE (Backend) : xóa mềm (set deleted_at = now()) theo chuỗi seat -> room -> cinema.
+--     - p_hard_delete = TRUE              : xóa cứng tường minh theo thứ tự seat -> room -> cinema.
+--     - p_hard_delete = FALSE (mặc định)  : xóa mềm (set deleted_at = now()) theo chuỗi seat -> room -> cinema.
 
 CREATE OR REPLACE PROCEDURE public.sp_delete_cinema(
     p_cinema_id   UUID,
-    p_hard_delete BOOLEAN DEFAULT TRUE
+    p_hard_delete BOOLEAN DEFAULT FALSE
 )
 LANGUAGE plpgsql
 AS $$
 DECLARE
     v_name           VARCHAR(200);
     v_is_active      BOOLEAN;
-    v_hard_delete    BOOLEAN := COALESCE(p_hard_delete, TRUE);
+    v_hard_delete    BOOLEAN := COALESCE(p_hard_delete, FALSE);
     v_showtime_count INT := 0;
     v_booking_count  INT := 0;
 BEGIN

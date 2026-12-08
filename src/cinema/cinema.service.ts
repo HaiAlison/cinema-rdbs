@@ -174,7 +174,7 @@ export class CinemaService {
   }
 
   // Mục 2.1.3: sp_delete_cinema
-  async deleteCinema(cinemaId: string, hardDelete = true) {
+  async deleteCinema(cinemaId: string, hardDelete = false) {
     try {
       await this.dataSource.query(
         `CALL public.sp_delete_cinema($1::uuid, $2::boolean)`,

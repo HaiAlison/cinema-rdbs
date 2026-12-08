@@ -184,8 +184,8 @@ export class UpdateCinemaProcedureDto {
 export class DeleteCinemaQueryDto {
   @ApiPropertyOptional({
     description: 'true = xóa cứng, false = xóa mềm (soft delete)',
-    example: true,
-    default: true,
+    example: false,
+    default: false,
   })
   @IsOptional()
   @Transform(toOptionalBoolean)

@@ -147,8 +147,9 @@ $$;
 -- 3. PROCEDURE XÓA NGƯỜI DÙNG (sp_delete_user)
 -- QUY ĐỊNH NGHIỆP VỤ (Theo yêu cầu doc-2.md):
 -- - KHI NÀO KHÔNG ĐƯỢC XÓA:
---   1. Người dùng có đơn đặt vé (Booking) đang ở trạng thái 'confirmed' hoặc 'pending' -> KHÔNG ĐƯỢC XÓA
---      (để bảo vệ dữ liệu kế toán, vé đã xuất, tránh mất dấu vết lịch sử thanh toán).
+--   1. Người dùng có đơn 'pending' (đang giữ ghế) hoặc đơn 'confirmed' cho suất chiếu CHƯA DIỄN RA
+--      -> KHÔNG ĐƯỢC XÓA (vé đã xuất còn hiệu lực, khách có thể cần soát vé / hoàn tiền).
+--      Đơn confirmed của suất đã chiếu chỉ còn là lịch sử: vẫn được giữ nguyên vì chỉ xóa mềm.
 --   2. Người dùng vẫn còn điểm tích lũy cgv_points > 0 trong thẻ hội viên -> KHÔNG ĐƯỢC XÓA
 --      (bảo vệ quyền lợi tài sản điểm của khách hàng, phòng ngừa tranh chấp khiếu nại).
 -- - KHI NÀO ĐƯỢC XÓA:
@@ -171,11 +172,17 @@ BEGIN
 
     -- 2. Kiểm tra ràng buộc đơn đặt vé (Booking)
     SELECT COUNT(*) INTO v_active_bookings_count
-    FROM "booking"
-    WHERE "user_id" = p_user_id AND "status" IN ('confirmed', 'pending');
+    FROM "booking" b
+    JOIN "showtime" st ON st.id = b.showtime_id
+    WHERE b.user_id = p_user_id
+      AND b.deleted_at IS NULL
+      AND (
+          b.status = 'pending'
+          OR (b.status = 'confirmed' AND st.start_time > now())
+      );
 
     IF v_active_bookings_count > 0 THEN
-        RAISE EXCEPTION 'Từ chối xóa: Khách hàng hiện có % đơn đặt vé chưa hoàn tất hoặc đã thanh toán. Cần hủy/lưu trữ đơn vé trước khi xóa tài khoản!', v_active_bookings_count;
+        RAISE EXCEPTION 'Từ chối xóa: Khách hàng hiện có % đơn đặt vé đang giữ chỗ hoặc vé đã thanh toán cho suất chiếu sắp tới. Cần hủy/hoàn vé trước khi xóa tài khoản!', v_active_bookings_count;
     END IF;
 
     -- 3. Kiểm tra số dư điểm tích lũy hội viên
