@@ -398,11 +398,19 @@ BEGIN
 
     -- 4. Validate Người nhận hóa đơn nếu có truyền p_invoice_receiver_id
     IF p_invoice_receiver_id IS NOT NULL AND to_regclass('public.invoice_receiver') IS NOT NULL THEN
-        EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.invoice_receiver WHERE receiver_id = $1)'
+        EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.invoice_receiver WHERE receiver_id = $1 AND deleted_at IS NULL)'
         INTO v_receiver_exists USING p_invoice_receiver_id;
 
         IF NOT v_receiver_exists THEN
             RAISE EXCEPTION 'Không tìm thấy: Thông tin người nhận hóa đơn ID "%" không tồn tại!', p_invoice_receiver_id;
+        END IF;
+
+        -- Thông tin xuất hoá đơn phải là của chính khách đặt vé
+        EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.invoice_receiver WHERE receiver_id = $1 AND user_id = $2)'
+        INTO v_receiver_exists USING p_invoice_receiver_id, p_user_id;
+
+        IF NOT v_receiver_exists THEN
+            RAISE EXCEPTION 'Lỗi hoá đơn: Thông tin xuất hoá đơn ID "%" thuộc về khách hàng khác, không dùng được cho đơn này!', p_invoice_receiver_id;
         END IF;
     END IF;
 
@@ -1192,6 +1200,177 @@ BEGIN
 END;
 $$;
 
+
+-- =============================================================================
+-- XUẤT HOÁ ĐƠN CHO ĐƠN ĐẶT VÉ (sp_issue_booking_invoice)
+-- Gắn thông tin xuất hoá đơn (INVOICE_RECEIVER) vào BOOKING.invoice_receiver_id.
+-- Hai cách gọi (chọn đúng MỘT):
+--   (a) p_receiver_id: dùng lại thông tin xuất hoá đơn khách đã lưu trước đó;
+--   (b) p_billing_address + p_billing_email (+ p_tax_code, p_company_name, p_representative):
+--       nhập thông tin mới. Có mã số thuế -> hoá đơn doanh nghiệp (tự tạo CORPORATE_CLIENT
+--       nếu MST chưa có); không có -> hoá đơn cá nhân. Thông tin trùng hệt bản đã lưu thì dùng lại.
+-- KHÔNG cho xuất khi:
+--   * đơn không tồn tại / đã xoá;
+--   * đơn chưa thanh toán xong (khác 'confirmed'): chưa phát sinh doanh thu, hoặc đã huỷ/hoàn tiền;
+--   * đơn có tổng tiền 0đ (dùng điểm/khuyến mãi trả hết) -> không có gì để xuất hoá đơn;
+--   * đơn đã xuất hoá đơn rồi: mỗi đơn chỉ một hoá đơn, tránh kê khai doanh thu hai lần;
+--   * thông tin xuất hoá đơn chọn sẵn thuộc về khách khác, hoặc MST của doanh nghiệp đã bị xoá.
+-- Trả về receiver_id đã gắn qua INOUT p_receiver_out.
+-- =============================================================================
+DROP PROCEDURE IF EXISTS public.sp_issue_booking_invoice(UUID, UUID, VARCHAR, VARCHAR, VARCHAR, VARCHAR, VARCHAR, UUID);
+CREATE OR REPLACE PROCEDURE public.sp_issue_booking_invoice(
+    p_booking_id      UUID,
+    p_receiver_id     UUID    DEFAULT NULL,
+    p_billing_address VARCHAR DEFAULT NULL,
+    p_billing_email   VARCHAR DEFAULT NULL,
+    p_tax_code        VARCHAR DEFAULT NULL,
+    p_company_name    VARCHAR DEFAULT NULL,
+    p_representative  VARCHAR DEFAULT NULL,
+    INOUT p_receiver_out UUID DEFAULT NULL
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_booking        RECORD;
+    v_receiver       RECORD;
+    v_address        VARCHAR := NULLIF(btrim(p_billing_address), '');
+    v_email          VARCHAR := lower(NULLIF(btrim(p_billing_email), ''));
+    v_tax_code       VARCHAR := NULLIF(btrim(p_tax_code), '');
+    v_company        VARCHAR := NULLIF(btrim(p_company_name), '');
+    v_representative VARCHAR := NULLIF(btrim(p_representative), '');
+    v_corp_deleted   TIMESTAMPTZ;
+    v_corp_found     BOOLEAN;
+BEGIN
+    -- 1. Đơn đặt vé (khoá dòng để 2 yêu cầu xuất hoá đơn cùng lúc không cùng lọt qua)
+    IF p_booking_id IS NULL THEN
+        RAISE EXCEPTION 'Lỗi tham số: Mã đơn đặt vé (p_booking_id) không được để trống!';
+    END IF;
+
+    SELECT b.id, b.booking_code, b.user_id, b.status::TEXT AS status, b.final_amount,
+           b.invoice_receiver_id
+    INTO v_booking
+    FROM public.booking b
+    WHERE b.id = p_booking_id AND b.deleted_at IS NULL
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Không tìm thấy: Đơn đặt vé với ID "%" không tồn tại hoặc đã bị xóa!', p_booking_id;
+    END IF;
+
+    IF v_booking.status <> 'confirmed' THEN
+        RAISE EXCEPTION 'Lỗi hoá đơn: Đơn "%" đang ở trạng thái "%". Chỉ xuất hoá đơn cho đơn đã thanh toán (confirmed)!',
+            v_booking.booking_code, v_booking.status;
+    END IF;
+
+    IF COALESCE(v_booking.final_amount, 0) <= 0 THEN
+        RAISE EXCEPTION 'Lỗi hoá đơn: Đơn "%" có tổng tiền 0đ (đã trả hết bằng điểm/khuyến mãi), không có gì để xuất hoá đơn!',
+            v_booking.booking_code;
+    END IF;
+
+    IF v_booking.invoice_receiver_id IS NOT NULL THEN
+        SELECT billing_email INTO v_email
+        FROM public.invoice_receiver WHERE receiver_id = v_booking.invoice_receiver_id;
+        RAISE EXCEPTION 'Đã xuất hoá đơn: Đơn "%" đã được xuất hoá đơn (gửi tới %). Mỗi đơn chỉ được xuất một hoá đơn!',
+            v_booking.booking_code, COALESCE(v_email, 'người nhận đã lưu');
+    END IF;
+
+    -- 2. Chỉ được chọn một trong hai cách
+    IF p_receiver_id IS NOT NULL
+       AND (v_address IS NOT NULL OR v_email IS NOT NULL OR v_tax_code IS NOT NULL
+            OR v_company IS NOT NULL OR v_representative IS NOT NULL) THEN
+        RAISE EXCEPTION 'Lỗi nhập liệu: Hãy chọn thông tin xuất hoá đơn đã lưu HOẶC nhập thông tin mới, không làm cả hai!';
+    END IF;
+
+    IF p_receiver_id IS NOT NULL THEN
+        -- 3a. Dùng thông tin đã lưu
+        SELECT ir.receiver_id, ir.user_id, ir.tax_code, ir.billing_email
+        INTO v_receiver
+        FROM public.invoice_receiver ir
+        WHERE ir.receiver_id = p_receiver_id AND ir.deleted_at IS NULL;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Không tìm thấy: Thông tin xuất hoá đơn ID "%" không tồn tại hoặc đã bị xóa!', p_receiver_id;
+        END IF;
+        IF v_receiver.user_id <> v_booking.user_id THEN
+            RAISE EXCEPTION 'Lỗi hoá đơn: Thông tin xuất hoá đơn "%" thuộc về khách hàng khác, không dùng được cho đơn "%"!',
+                v_receiver.billing_email, v_booking.booking_code;
+        END IF;
+        IF v_receiver.tax_code IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM public.corporate_client
+            WHERE tax_code = v_receiver.tax_code AND deleted_at IS NULL
+        ) THEN
+            RAISE EXCEPTION 'Lỗi hoá đơn: Doanh nghiệp có mã số thuế % đã ngừng nhận hoá đơn, hãy nhập thông tin xuất hoá đơn mới!',
+                v_receiver.tax_code;
+        END IF;
+        p_receiver_out := v_receiver.receiver_id;
+    ELSE
+        -- 3b. Nhập thông tin mới: kiểm tra từng trường
+        IF v_address IS NULL OR char_length(v_address) < 5 THEN
+            RAISE EXCEPTION 'Lỗi nhập liệu: Địa chỉ xuất hoá đơn không được để trống và phải có ít nhất 5 ký tự!';
+        END IF;
+        IF char_length(v_address) > 255 THEN
+            RAISE EXCEPTION 'Lỗi nhập liệu: Địa chỉ xuất hoá đơn tối đa 255 ký tự (đang có % ký tự)!', char_length(v_address);
+        END IF;
+        IF v_email IS NULL THEN
+            RAISE EXCEPTION 'Lỗi nhập liệu: Email nhận hoá đơn không được để trống!';
+        END IF;
+        IF v_email !~* '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$' OR char_length(v_email) > 100 THEN
+            RAISE EXCEPTION 'Lỗi nhập liệu: Email nhận hoá đơn "%" không đúng định dạng (vd: ketoan@congty.vn)!', p_billing_email;
+        END IF;
+
+        IF v_tax_code IS NULL THEN
+            IF v_company IS NOT NULL OR v_representative IS NOT NULL THEN
+                RAISE EXCEPTION 'Lỗi nhập liệu: Hoá đơn doanh nghiệp cần có mã số thuế; nếu xuất cho cá nhân thì để trống tên công ty và người đại diện!';
+            END IF;
+        ELSE
+            IF v_tax_code !~ '^[0-9]{10}(-[0-9]{3})?$' THEN
+                RAISE EXCEPTION 'Lỗi nhập liệu: Mã số thuế "%" không hợp lệ (gồm 10 chữ số, chi nhánh thêm "-" và 3 chữ số, vd: 0312345678-001)!', v_tax_code;
+            END IF;
+
+            SELECT TRUE, deleted_at INTO v_corp_found, v_corp_deleted
+            FROM public.corporate_client WHERE tax_code = v_tax_code;
+
+            IF v_corp_found AND v_corp_deleted IS NOT NULL THEN
+                RAISE EXCEPTION 'Lỗi hoá đơn: Doanh nghiệp có mã số thuế % đã ngừng nhận hoá đơn trên hệ thống!', v_tax_code;
+            ELSIF NOT COALESCE(v_corp_found, FALSE) THEN
+                -- MST mới: phải có tên công ty và người đại diện để tạo CORPORATE_CLIENT
+                IF v_company IS NULL OR char_length(v_company) < 2 THEN
+                    RAISE EXCEPTION 'Lỗi nhập liệu: Mã số thuế % chưa có trên hệ thống, cần nhập tên công ty (ít nhất 2 ký tự)!', v_tax_code;
+                END IF;
+                IF v_representative IS NULL OR char_length(v_representative) < 2 THEN
+                    RAISE EXCEPTION 'Lỗi nhập liệu: Mã số thuế % chưa có trên hệ thống, cần nhập tên người đại diện (ít nhất 2 ký tự)!', v_tax_code;
+                END IF;
+                INSERT INTO public.corporate_client (tax_code, company_name, representative)
+                VALUES (v_tax_code, v_company, v_representative);
+            END IF;
+        END IF;
+
+        -- Thông tin trùng hệt bản đã lưu của khách -> dùng lại, không tạo bản trùng
+        SELECT ir.receiver_id INTO p_receiver_out
+        FROM public.invoice_receiver ir
+        WHERE ir.user_id = v_booking.user_id
+          AND ir.deleted_at IS NULL
+          AND lower(ir.billing_email) = v_email
+          AND lower(btrim(ir.billing_address)) = lower(v_address)
+          AND ir.tax_code IS NOT DISTINCT FROM v_tax_code
+        LIMIT 1;
+
+        IF p_receiver_out IS NULL THEN
+            INSERT INTO public.invoice_receiver (billing_address, billing_email, user_id, tax_code)
+            VALUES (v_address, v_email, v_booking.user_id, v_tax_code)
+            RETURNING receiver_id INTO p_receiver_out;
+        END IF;
+    END IF;
+
+    -- 4. Gắn vào đơn
+    UPDATE public.booking
+    SET invoice_receiver_id = p_receiver_out,
+        updated_at = now()
+    WHERE id = p_booking_id;
+
+    RAISE NOTICE '>>> Đã xuất hoá đơn cho đơn "%" (người nhận %).', v_booking.booking_code, p_receiver_out;
+END;
+$$;
 
 -- =============================================================================
 -- MỤC 2.3 (1.0 ĐIỂM): 2 STORED PROCEDURES TRUY VẤN DỮ LIỆU (TRẢ VỀ REFCURSOR)

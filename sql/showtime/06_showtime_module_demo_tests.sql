@@ -34,7 +34,10 @@ BEGIN
     RAISE NOTICE '1.1 Đã thêm suất chiếu id=%', v_id;
 END;
 $$;
-SELECT * FROM sp_search_showtimes(NULL, NULL, NULL, TIMESTAMPTZ '2027-01-01', TIMESTAMPTZ '2027-02-01', NULL, NULL);
+BEGIN;
+CALL sp_search_showtimes(NULL, NULL, NULL, TIMESTAMPTZ '2027-01-01', TIMESTAMPTZ '2027-02-01', NULL, NULL, 'start_time', 'ASC', 'cur_st');
+FETCH ALL FROM cur_st;
+COMMIT;
 
 -- 1.2 INSERT thất bại (mỗi khối kỳ vọng một thông báo lỗi cụ thể)
 -- 1.2a Giờ chiếu trong quá khứ
@@ -232,14 +235,72 @@ $$;
 -- =============================================================================
 -- 4. MỤC 2.3: STORED PROCEDURES HIỂN THỊ DỮ LIỆU
 -- =============================================================================
--- 4.1 SP 1: tìm suất chiếu theo từ khóa / khoảng ngày / trạng thái / giá tối đa
-SELECT * FROM sp_search_showtimes(NULL, NULL, NULL, TIMESTAMPTZ '2026-12-01 00:00+07', TIMESTAMPTZ '2026-12-03 00:00+07', NULL, NULL);
-SELECT * FROM sp_search_showtimes(NULL, NULL, NULL, NULL, NULL, 'open', 100000);
-SELECT * FROM sp_search_showtimes((SELECT title FROM movie WHERE deleted_at IS NULL ORDER BY title LIMIT 1), NULL, NULL, NULL, NULL, NULL, NULL);
+-- Cả 2 là PROCEDURE trả kết quả qua INOUT p_refcursor: phải mở transaction,
+-- CALL rồi FETCH ALL từ tên cursor truyền vào, sau đó COMMIT.
 
--- 4.2 SP 2: thống kê theo phim (HAVING: ít nhất 1 suất, doanh thu >= 0 / >= 200000)
-SELECT * FROM sp_stat_showtimes_by_movie(TIMESTAMPTZ '2026-12-01', TIMESTAMPTZ '2027-01-01', NULL, 1, 0);
-SELECT * FROM sp_stat_showtimes_by_movie(NULL, NULL, NULL, 1, 200000);
+-- 4.1 SP 1: tìm suất chiếu theo khoảng ngày (sắp xếp mặc định theo giờ chiếu)
+BEGIN;
+CALL sp_search_showtimes(NULL, NULL, NULL, TIMESTAMPTZ '2026-12-01 00:00+07', TIMESTAMPTZ '2026-12-03 00:00+07', NULL, NULL, 'start_time', 'ASC', 'cur_st');
+FETCH ALL FROM cur_st;
+COMMIT;
+
+-- 4.1b trạng thái 'open', giá tối đa 100.000đ, sắp xếp giá giảm dần
+BEGIN;
+CALL sp_search_showtimes(NULL, NULL, NULL, NULL, NULL, 'open', 100000, 'base_price', 'DESC', 'cur_st');
+FETCH ALL FROM cur_st;
+COMMIT;
+
+-- 4.1c tìm theo từ khóa không dấu (tên phim/rạp/phòng/định dạng), sắp xếp theo ghế trống
+BEGIN;
+CALL sp_search_showtimes('imax', NULL, NULL, NULL, NULL, NULL, NULL, 'available_seats', 'DESC', 'cur_st');
+FETCH ALL FROM cur_st;
+COMMIT;
+
+-- 4.1d tham số sai -> thông báo lỗi cụ thể
+DO $$
+DECLARE v_cur REFCURSOR := 'cur_bad';
+BEGIN
+    CALL sp_search_showtimes(NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'gia_ve', 'ASC', v_cur);
+    RAISE EXCEPTION 'FAIL 4.1d: lẽ ra phải chặn cột sắp xếp không hợp lệ';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+    RAISE NOTICE '4.1d (đúng như mong đợi): %', SQLERRM;
+END;
+$$;
+DO $$
+DECLARE v_cur REFCURSOR := 'cur_bad';
+BEGIN
+    CALL sp_search_showtimes(NULL, NULL, NULL, TIMESTAMPTZ '2027-02-01', TIMESTAMPTZ '2027-01-01', NULL, NULL, 'start_time', 'ASC', v_cur);
+    RAISE EXCEPTION 'FAIL 4.1e: lẽ ra phải chặn khoảng ngày ngược';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+    RAISE NOTICE '4.1e (đúng như mong đợi): %', SQLERRM;
+END;
+$$;
+
+-- 4.2 SP 2: thống kê theo phim (HAVING: ít nhất 1 suất, doanh thu >= 0)
+BEGIN;
+CALL sp_stat_showtimes_by_movie(TIMESTAMPTZ '2026-12-01', TIMESTAMPTZ '2027-01-01', NULL, 1, 0, 'cur_stat');
+FETCH ALL FROM cur_stat;
+COMMIT;
+
+-- 4.2b HAVING chặt hơn: doanh thu >= 200.000đ (số phim ít đi)
+BEGIN;
+CALL sp_stat_showtimes_by_movie(NULL, NULL, NULL, 1, 200000, 'cur_stat');
+FETCH ALL FROM cur_stat;
+COMMIT;
+
+-- 4.2c tham số sai -> thông báo lỗi cụ thể
+DO $$
+DECLARE v_cur REFCURSOR := 'cur_bad';
+BEGIN
+    CALL sp_stat_showtimes_by_movie(NULL, NULL, NULL, 0, 0, v_cur);
+    RAISE EXCEPTION 'FAIL 4.2c: lẽ ra phải chặn số suất tối thiểu < 1';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+    RAISE NOTICE '4.2c (đúng như mong đợi): %', SQLERRM;
+END;
+$$;
 
 -- =============================================================================
 -- 5. MỤC 2.4: FUNCTIONS

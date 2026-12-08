@@ -712,3 +712,42 @@ BEGIN
         RAISE EXCEPTION 'FAIL [4.2b(2)]: Không chặn được UUID không tồn tại!';
     END IF;
 END $$;
+
+-- =============================================================================
+-- TEST CINEMA_IMAGE: đồng bộ ảnh từ cinema.image_urls (trigger trg_cinema_sync_images)
+-- Chạy trong transaction rồi ROLLBACK để không làm đổi dữ liệu mẫu.
+-- =============================================================================
+DO $$
+DECLARE
+    v_cinema UUID := '32111111-1111-4111-8111-111111111101';  -- CGV Sư Vạn Hạnh (2 ảnh)
+    v_cnt    INT;
+BEGIN
+    SELECT COUNT(*) INTO v_cnt FROM public.cinema_image WHERE cinema_id = v_cinema;
+    RAISE NOTICE 'Trước khi sửa: % ảnh trong CINEMA_IMAGE', v_cnt;
+
+    UPDATE public.cinema
+    SET image_urls = ARRAY['https://cdn.cgv.vn/cinemas/su-van-hanh-lobby.jpg',
+                           'https://cdn.cgv.vn/cinemas/su-van-hanh-4dx.jpg',
+                           'https://cdn.cgv.vn/cinemas/su-van-hanh-cafe.jpg']
+    WHERE id = v_cinema;
+    SELECT COUNT(*) INTO v_cnt FROM public.cinema_image WHERE cinema_id = v_cinema;
+    IF v_cnt <> 3 OR EXISTS (SELECT 1 FROM public.cinema_image
+                             WHERE cinema_id = v_cinema AND image_url LIKE '%imax%') THEN
+        RAISE EXCEPTION 'FAIL: CINEMA_IMAGE không khớp image_urls (đang có % ảnh)', v_cnt;
+    END IF;
+    RAISE NOTICE '>>> THÀNH CÔNG: sau khi sửa image_urls, CINEMA_IMAGE có % ảnh (bỏ ảnh imax, thêm 2 ảnh mới)', v_cnt;
+
+    BEGIN
+        UPDATE public.cinema SET image_urls = ARRAY['ftp://sai-giao-thuc.jpg'] WHERE id = v_cinema;
+        RAISE EXCEPTION 'FAIL: lẽ ra phải chặn URL ảnh sai';
+    EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+        RAISE NOTICE '>>> THÀNH CÔNG (đã chặn URL sai): %', SQLERRM;
+    END;
+
+    RAISE EXCEPTION 'ROLLBACK_DEMO';  -- hoàn tác thay đổi demo
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM <> 'ROLLBACK_DEMO' THEN RAISE; END IF;
+    RAISE NOTICE 'Đã hoàn tác dữ liệu demo CINEMA_IMAGE.';
+END;
+$$;

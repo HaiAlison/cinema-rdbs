@@ -485,3 +485,33 @@ BEGIN
 END $$;
 
 COMMIT;
+
+-- =============================================================================
+-- XUẤT HOÁ ĐƠN MẪU (gọi sp_issue_booking_invoice)
+-- Đơn BK2026000003 (khách USR001, đã thanh toán) xuất hoá đơn cho Công ty Sao Mai
+-- bằng thông tin xuất hoá đơn đã lưu 7b000001-... . Chỉ gọi khi đơn chưa có hoá đơn,
+-- nên chạy lại file nhiều lần vẫn được.
+-- Đơn BK2026000006 (cũng của USR001) để trống, dành cho demo xuất hoá đơn trực tiếp.
+-- =============================================================================
+DO $$
+DECLARE
+    v_booking  UUID;
+    v_receiver UUID;
+BEGIN
+    SELECT id INTO v_booking
+    FROM public.booking
+    WHERE booking_code = 'BK2026000003' AND deleted_at IS NULL
+      AND status = 'confirmed' AND invoice_receiver_id IS NULL;
+
+    IF v_booking IS NOT NULL AND EXISTS (
+        SELECT 1 FROM public.invoice_receiver
+        WHERE receiver_id = '7b000001-0000-4000-8000-000000000001'
+    ) THEN
+        CALL public.sp_issue_booking_invoice(
+            p_booking_id   => v_booking,
+            p_receiver_id  => '7b000001-0000-4000-8000-000000000001',
+            p_receiver_out => v_receiver
+        );
+    END IF;
+END;
+$$;

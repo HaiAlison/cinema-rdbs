@@ -497,6 +497,63 @@ EXECUTE FUNCTION public.fn_trg_set_updated_at();
 
 
 
+-- =============================================================================
+-- ĐỒNG BỘ ẢNH RẠP: cinema.image_urls (mảng) -> bảng CINEMA_IMAGE (mỗi ảnh 1 dòng)
+-- DML tác động: INSERT cinema, UPDATE OF image_urls trên cinema.
+-- Ảnh mới trong mảng được thêm vào CINEMA_IMAGE, ảnh bị bỏ khỏi mảng thì bị xóa;
+-- URL rỗng bị bỏ qua, URL trùng chỉ lưu một lần (khóa chính cinema_id + image_url).
+-- =============================================================================
+CREATE OR REPLACE FUNCTION public.fn_trg_cinema_sync_images()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_bad_url TEXT;
+BEGIN
+    SELECT u INTO v_bad_url
+    FROM unnest(COALESCE(NEW.image_urls, ARRAY[]::VARCHAR[])) AS u
+    WHERE NULLIF(btrim(u), '') IS NOT NULL
+      AND btrim(u) !~* '^https?://[^[:space:]]+$'
+    LIMIT 1;
+    IF v_bad_url IS NOT NULL THEN
+        RAISE EXCEPTION 'Lỗi định dạng [image_urls]: Ảnh "%" của cụm rạp "%" phải là đường dẫn http:// hoặc https:// và không chứa khoảng trắng!',
+            v_bad_url, NEW.name;
+    END IF;
+
+    DELETE FROM public.cinema_image ci
+    WHERE ci.cinema_id = NEW.id
+      AND ci.image_url <> ALL (
+          SELECT btrim(u) FROM unnest(COALESCE(NEW.image_urls, ARRAY[]::VARCHAR[])) AS u
+          WHERE NULLIF(btrim(u), '') IS NOT NULL
+      );
+
+    INSERT INTO public.cinema_image (cinema_id, image_url)
+    SELECT DISTINCT NEW.id, btrim(u)
+    FROM unnest(COALESCE(NEW.image_urls, ARRAY[]::VARCHAR[])) AS u
+    WHERE NULLIF(btrim(u), '') IS NOT NULL
+    ON CONFLICT (cinema_id, image_url) DO NOTHING;
+
+    RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_cinema_sync_images ON public.cinema;
+CREATE TRIGGER trg_cinema_sync_images
+AFTER INSERT OR UPDATE OF image_urls ON public.cinema
+FOR EACH ROW
+EXECUTE FUNCTION public.fn_trg_cinema_sync_images();
+
+-- Nạp CINEMA_IMAGE cho các rạp đã có sẵn trước khi tạo trigger
+INSERT INTO public.cinema_image (cinema_id, image_url)
+SELECT DISTINCT c.id, btrim(u)
+FROM public.cinema c
+CROSS JOIN LATERAL unnest(COALESCE(c.image_urls, ARRAY[]::VARCHAR[])) AS u
+WHERE NULLIF(btrim(u), '') IS NOT NULL
+  AND btrim(u) ~* '^https?://[^[:space:]]+$'
+ON CONFLICT (cinema_id, image_url) DO NOTHING;
+
+
+
 -- ĐỒNG BỘ LẠI TOÀN BỘ THUỘC TÍNH DẪN XUẤT HIỆN CÓ (B -> A, CHỈ TÍNH BẢN GHI ACTIVE)
 
 

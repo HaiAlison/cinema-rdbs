@@ -126,42 +126,50 @@ export class ShowtimesService {
   // BTL2 MỤC 2.3 & 3.2: GỌI STORED PROCEDURES TRUY VẤN DỮ LIỆU
   // ===========================================================================
 
+  /**
+   * Gọi một PROCEDURE trả kết quả qua INOUT REFCURSOR: CALL rồi FETCH ALL trong cùng
+   * transaction (cursor chỉ sống tới khi transaction kết thúc).
+   */
+  private async callRefCursorProcedure(
+    sql: string,
+    params: unknown[],
+    cursorName: string,
+  ): Promise<any[]> {
+    return this.showtimeRepository.manager.transaction(async (manager) => {
+      await manager.query(sql, params);
+      return manager.query(`FETCH ALL FROM "${cursorName}"`);
+    });
+  }
+
   async searchViaProcedure(q: SearchShowtimeDto): Promise<PaginationResponse<any>> {
-    // Chỉ cho phép sắp xếp theo cột nằm trong danh sách trắng (tránh SQL injection)
+    // Lọc + sắp xếp nằm trong sp_search_showtimes; ở đây chỉ chia trang.
     const sortBy = SHOWTIME_SORT_FIELDS.includes(q.sort_by as any) ? q.sort_by : 'start_time';
     const sortDir = q.sort_dir === 'DESC' ? 'DESC' : 'ASC';
     const offset = q.offset && q.offset >= 1 ? q.offset : DEFAULT_PAGE_NUMBER;
     const limit = q.limit && q.limit >= 1 ? q.limit : DEFAULT_LIMIT_NUMBER;
     const skip = (offset - 1) * limit;
     const dto = cleanObject(q);
-    const params = [
-      dto.search,
-      dto.cinema_id,
-      dto.room_id,
-      dto.from,
-      dto.to,
-      dto.status,
-      q.max_price ?? null,
-    ];
     try {
-      const [results, countRows] = await Promise.all([
-        this.showtimeRepository.query(
-          `SELECT * FROM sp_search_showtimes($1::text, $2::uuid, $3::uuid, $4::timestamptz,
-                                             $5::timestamptz, $6::text, $7::numeric)
-           ORDER BY ${sortBy} ${sortDir}
-           LIMIT $8 OFFSET $9`,
-          [...params, limit, skip],
-        ),
-        this.showtimeRepository.query(
-          `SELECT COUNT(*)::int AS total
-           FROM sp_search_showtimes($1::text, $2::uuid, $3::uuid, $4::timestamptz,
-                                    $5::timestamptz, $6::text, $7::numeric)`,
-          params,
-        ),
-      ]);
-      const totalItems = Number(countRows?.[0]?.total ?? 0);
+      const rows = await this.callRefCursorProcedure(
+        `CALL sp_search_showtimes($1::text, $2::uuid, $3::uuid, $4::timestamptz,
+                                  $5::timestamptz, $6::text, $7::numeric,
+                                  $8::text, $9::text, 'cur_search_showtimes')`,
+        [
+          dto.search,
+          dto.cinema_id,
+          dto.room_id,
+          dto.from,
+          dto.to,
+          dto.status,
+          q.max_price ?? null,
+          sortBy,
+          sortDir,
+        ],
+        'cur_search_showtimes',
+      );
+      const totalItems = rows.length;
       return {
-        results,
+        results: rows.slice(skip, skip + limit),
         offset,
         limit,
         totalItems,
@@ -174,9 +182,11 @@ export class ShowtimesService {
 
   async statByMovieViaProcedure(q: StatByMovieDto): Promise<any[]> {
     try {
-      const rows = await this.showtimeRepository.query(
-        `SELECT * FROM sp_stat_showtimes_by_movie($1::timestamptz, $2::timestamptz, $3::uuid, $4::int, $5::numeric)`,
+      const rows = await this.callRefCursorProcedure(
+        `CALL sp_stat_showtimes_by_movie($1::timestamptz, $2::timestamptz, $3::uuid, $4::int, $5::numeric,
+                                         'cur_stat_showtimes_by_movie')`,
         [q.from ?? null, q.to ?? null, q.cinema_id ?? null, q.min_showtimes ?? 1, q.min_revenue ?? 0],
+        'cur_stat_showtimes_by_movie',
       );
       // COUNT/SUM trả về chuỗi (bigint/numeric) -> đổi sang số cho client
       return rows.map((r: any) => ({

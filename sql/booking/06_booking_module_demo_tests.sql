@@ -760,6 +760,134 @@ SELECT * FROM public.fn_reconcile_daily_booking_payments(
     p_tolerance  => 0.01
 );
 
+-- =============================================================================
+-- 5. DEMO XUẤT HOÁ ĐƠN: sp_issue_booking_invoice
+-- =============================================================================
+-- 5.1 Thành công: đơn BK2026000006 (USR001, đã thanh toán) xuất hoá đơn cho doanh nghiệp
+--     có MST MỚI -> tự tạo CORPORATE_CLIENT + INVOICE_RECEIVER rồi gắn vào đơn.
+DO $$
+DECLARE
+    v_id  UUID := (SELECT id FROM public.booking WHERE booking_code = 'BK2026000006');
+    v_out UUID;
+    v_rec RECORD;
+BEGIN
+    CALL public.sp_issue_booking_invoice(
+        p_booking_id      => v_id,
+        p_billing_address => '15 Nguyễn Thị Minh Khai, Bến Nghé, Quận 1, TP.HCM',
+        p_billing_email   => 'KeToan@HoaSen-Event.vn',
+        p_tax_code        => '0315556677',
+        p_company_name    => 'Công ty TNHH Sự kiện Hoa Sen',
+        p_representative  => 'Đặng Thu Trang',
+        p_receiver_out    => v_out);
+    SELECT b.invoice_receiver_id, ir.billing_email, cc.company_name INTO v_rec
+    FROM public.booking b
+    JOIN public.invoice_receiver ir ON ir.receiver_id = b.invoice_receiver_id
+    JOIN public.corporate_client cc ON cc.tax_code = ir.tax_code
+    WHERE b.id = v_id;
+    IF v_rec.invoice_receiver_id IS DISTINCT FROM v_out THEN
+        RAISE EXCEPTION 'FAIL 5.1: đơn chưa được gắn người nhận hoá đơn';
+    END IF;
+    RAISE NOTICE '[PASS 5.1] Đã xuất hoá đơn cho % (email %)', v_rec.company_name, v_rec.billing_email;
+END;
+$$;
+
+DO $$
+DECLARE
+    v_id UUID := (SELECT id FROM public.booking WHERE booking_code = 'BK2026000006');
+    v_out UUID;
+BEGIN
+    CALL public.sp_issue_booking_invoice(p_booking_id => v_id, p_receiver_id => '7b000006-0000-4000-8000-000000000006', p_receiver_out => v_out);
+    RAISE EXCEPTION 'FAIL 5.2: lẽ ra phải bị chặn (đơn đã xuất hoá đơn)';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+    RAISE NOTICE '[PASS 5.2] Bị chặn đúng: %', SQLERRM;
+END;
+$$;
+DO $$
+DECLARE
+    v_id UUID := (SELECT id FROM public.booking WHERE booking_code = 'BK2026000008');
+    v_out UUID;
+BEGIN
+    CALL public.sp_issue_booking_invoice(p_booking_id => v_id, p_billing_address => '12 Lê Lợi, Quận 1', p_billing_email => 'a@b.vn', p_receiver_out => v_out);
+    RAISE EXCEPTION 'FAIL 5.3: lẽ ra phải bị chặn (đơn pending chưa thanh toán)';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+    RAISE NOTICE '[PASS 5.3] Bị chặn đúng: %', SQLERRM;
+END;
+$$;
+DO $$
+DECLARE
+    v_id UUID := (SELECT id FROM public.booking WHERE booking_code = 'BK2026000009');
+    v_out UUID;
+BEGIN
+    CALL public.sp_issue_booking_invoice(p_booking_id => v_id, p_billing_address => '12 Lê Lợi, Quận 1', p_billing_email => 'a@b.vn', p_receiver_out => v_out);
+    RAISE EXCEPTION 'FAIL 5.4: lẽ ra phải bị chặn (đơn đã hoàn tiền)';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+    RAISE NOTICE '[PASS 5.4] Bị chặn đúng: %', SQLERRM;
+END;
+$$;
+DO $$
+DECLARE
+    v_id UUID := (SELECT id FROM public.booking WHERE booking_code = 'BK2026000002');
+    v_out UUID;
+BEGIN
+    CALL public.sp_issue_booking_invoice(p_booking_id => v_id, p_receiver_id => '7b000001-0000-4000-8000-000000000001', p_receiver_out => v_out);
+    RAISE EXCEPTION 'FAIL 5.5: lẽ ra phải bị chặn (thông tin hoá đơn của khách khác)';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+    RAISE NOTICE '[PASS 5.5] Bị chặn đúng: %', SQLERRM;
+END;
+$$;
+DO $$
+DECLARE
+    v_id UUID := (SELECT id FROM public.booking WHERE booking_code = 'BK2026000002');
+    v_out UUID;
+BEGIN
+    CALL public.sp_issue_booking_invoice(p_booking_id => v_id, p_billing_address => '12 Lê Lợi, Quận 1', p_billing_email => 'ketoan@abc.vn', p_tax_code => '12345', p_receiver_out => v_out);
+    RAISE EXCEPTION 'FAIL 5.6: lẽ ra phải bị chặn (MST sai định dạng)';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+    RAISE NOTICE '[PASS 5.6] Bị chặn đúng: %', SQLERRM;
+END;
+$$;
+DO $$
+DECLARE
+    v_id UUID := (SELECT id FROM public.booking WHERE booking_code = 'BK2026000002');
+    v_out UUID;
+BEGIN
+    CALL public.sp_issue_booking_invoice(p_booking_id => v_id, p_billing_address => '12 Lê Lợi, Quận 1', p_billing_email => 'ketoan@abc.vn', p_tax_code => '0319998887', p_receiver_out => v_out);
+    RAISE EXCEPTION 'FAIL 5.7: lẽ ra phải bị chặn (MST mới nhưng thiếu tên công ty)';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+    RAISE NOTICE '[PASS 5.7] Bị chặn đúng: %', SQLERRM;
+END;
+$$;
+DO $$
+DECLARE
+    v_id UUID := (SELECT id FROM public.booking WHERE booking_code = 'BK2026000002');
+    v_out UUID;
+BEGIN
+    CALL public.sp_issue_booking_invoice(p_booking_id => v_id, p_billing_address => '12 Lê Lợi, Quận 1', p_billing_email => 'khong-phai-email', p_receiver_out => v_out);
+    RAISE EXCEPTION 'FAIL 5.8: lẽ ra phải bị chặn (email sai)';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+    RAISE NOTICE '[PASS 5.8] Bị chặn đúng: %', SQLERRM;
+END;
+$$;
+DO $$
+DECLARE
+    v_id UUID := (SELECT id FROM public.booking WHERE booking_code = 'BK2026000002');
+    v_out UUID;
+BEGIN
+    CALL public.sp_issue_booking_invoice(p_booking_id => v_id, p_receiver_id => '7b000001-0000-4000-8000-000000000001', p_billing_email => 'ketoan@abc.vn', p_receiver_out => v_out);
+    RAISE EXCEPTION 'FAIL 5.9: lẽ ra phải bị chặn (vừa chọn vừa nhập)';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+    RAISE NOTICE '[PASS 5.9] Bị chặn đúng: %', SQLERRM;
+END;
+$$;
+
 -- Kiểm tra các constraint trigger còn chờ, sau đó bỏ thay đổi do demo.
 SET CONSTRAINTS ALL IMMEDIATE;
 ROLLBACK;

@@ -386,3 +386,53 @@ export class CreateBookingPaymentDto {
   @IsString()
   receipt_no?: string;
 }
+
+/**
+ * Body của POST /bookings/:id/invoice (gọi sp_issue_booking_invoice).
+ * Gửi `receiver_id` để dùng thông tin xuất hoá đơn đã lưu, HOẶC gửi thông tin mới
+ * (`billing_address`, `billing_email`, và `tax_code` + `company_name` + `representative`
+ * nếu là hoá đơn doanh nghiệp). Mọi kiểm tra nghiệp vụ nằm trong procedure.
+ */
+export class IssueBookingInvoiceDto {
+  @ApiPropertyOptional({
+    example: '7b000001-0000-4000-8000-000000000001',
+    description: 'Thông tin xuất hoá đơn đã lưu của khách',
+  })
+  @IsOptional()
+  @IsUUID('all', { message: 'receiver_id phải là UUID hợp lệ' })
+  receiver_id?: string;
+
+  @ApiPropertyOptional({ example: '15 Nguyễn Thị Minh Khai, Quận 1, TP.HCM' })
+  @IsOptional()
+  @IsString()
+  billing_address?: string;
+
+  @ApiPropertyOptional({ example: 'ketoan@congty.vn' })
+  @IsOptional()
+  @IsString()
+  billing_email?: string;
+
+  @ApiPropertyOptional({
+    example: '0315556677',
+    description: 'Mã số thuế; để trống nếu xuất hoá đơn cá nhân',
+  })
+  @IsOptional()
+  @IsString()
+  tax_code?: string;
+
+  @ApiPropertyOptional({
+    example: 'Công ty TNHH Sự kiện Hoa Sen',
+    description: 'Bắt buộc khi mã số thuế chưa có trên hệ thống',
+  })
+  @IsOptional()
+  @IsString()
+  company_name?: string;
+
+  @ApiPropertyOptional({
+    example: 'Đặng Thu Trang',
+    description: 'Bắt buộc khi mã số thuế chưa có trên hệ thống',
+  })
+  @IsOptional()
+  @IsString()
+  representative?: string;
+}

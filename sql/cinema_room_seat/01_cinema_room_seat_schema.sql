@@ -97,6 +97,21 @@ CREATE TABLE IF NOT EXISTS public.seat (
     CONSTRAINT FK_seat_seat_type FOREIGN KEY (seat_type_id) REFERENCES public.seat_type(id)
 );
 
+-- 2.5 BẢNG CINEMA_IMAGE (thuộc tính đa trị "ảnh" của CINEMA, theo Mapping BTL1)
+-- Khóa chính (cinema_id, image_url): một rạp có nhiều ảnh, không trùng ảnh trong cùng rạp.
+-- Dữ liệu được đồng bộ từ cột cinema.image_urls bởi trigger trg_cinema_sync_images
+-- (04_cinema_room_seat_triggers.sql), nên sp_insert_cinema / sp_update_cinema và app
+-- vẫn chỉ cần truyền một mảng ảnh.
+CREATE TABLE IF NOT EXISTS public.cinema_image (
+    cinema_id   UUID          NOT NULL,
+    image_url   VARCHAR(500)  NOT NULL,
+    created_at  TIMESTAMPTZ   DEFAULT now() NOT NULL,
+    CONSTRAINT PK_cinema_image PRIMARY KEY (cinema_id, image_url),
+    CONSTRAINT FK_cinema_image_cinema FOREIGN KEY (cinema_id)
+        REFERENCES public.cinema(id) ON DELETE CASCADE,
+    CONSTRAINT chk_cinema_image_url CHECK (image_url ~* '^https?://[^[:space:]]+$')
+);
+
 
 
 -- 3. ĐỒNG BỘ CỘT DẪN XUẤT & ÁP DỤNG RÀNG BUỘC CHECK / UNIQUE QUA ALTER TABLE

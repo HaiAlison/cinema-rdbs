@@ -84,3 +84,26 @@ BEGIN
     END LOOP;
 END;
 $$;
+
+-- 4. Insert dữ liệu mẫu cho CORPORATE_CLIENT (doanh nghiệp nhận hóa đơn VAT, tên & MST giả lập)
+INSERT INTO "corporate_client" ("tax_code", "company_name", "representative")
+VALUES
+    ('0312345678',     'Công ty TNHH Phần mềm Sao Mai',            'Nguyễn Hữu Phước'),
+    ('0109876543',     'Công ty Cổ phần Truyền thông Biển Xanh',   'Lê Thị Thu Hà'),
+    ('0401122334',     'Công ty TNHH Du lịch Sông Hàn',            'Trần Minh Quân'),
+    ('0312345678-001', 'Công ty TNHH Phần mềm Sao Mai - CN Thủ Đức','Phạm Gia Bảo'),
+    ('1800556677',     'Công ty Cổ phần Giáo dục Ánh Dương',       'Võ Ngọc Trâm')
+ON CONFLICT ("tax_code") DO NOTHING;
+
+-- 5. Insert dữ liệu mẫu cho INVOICE_RECEIVER
+-- 5 người nhận hóa đơn doanh nghiệp (có tax_code) + 2 người nhận hóa đơn cá nhân (tax_code NULL).
+INSERT INTO "invoice_receiver" ("receiver_id", "billing_address", "billing_email", "user_id", "tax_code")
+VALUES
+    ('7b000001-0000-4000-8000-000000000001', '12 Nguyễn Văn Bảo, Phường 4, Gò Vấp, TP.HCM',       'ketoan@saomai-soft.vn',     'd3898472-1438-4ab2-abb4-3e18d2e50c43', '0312345678'),
+    ('7b000002-0000-4000-8000-000000000002', '45 Láng Hạ, Đống Đa, Hà Nội',                       'invoice@bienxanh-media.vn', '5659de6b-2141-456f-b04d-cf99b7195927', '0109876543'),
+    ('7b000003-0000-4000-8000-000000000003', '88 Bạch Đằng, Hải Châu, Đà Nẵng',                   'finance@songhan-travel.vn', 'e77285e8-dc07-4667-a3d8-2b832e7b757d', '0401122334'),
+    ('7b000004-0000-4000-8000-000000000004', '216 Võ Văn Ngân, Bình Thọ, Thủ Đức, TP.HCM',         'cn.thuduc@saomai-soft.vn',  'b19aa084-b81c-4a52-b98d-4a77170ba2a3', '0312345678-001'),
+    ('7b000005-0000-4000-8000-000000000005', '30 Đường 3/2, Xuân Khánh, Ninh Kiều, Cần Thơ',       'hoadon@anhduong-edu.vn',    '696845eb-cd86-4a5b-95f0-ecb63ec39e79', '1800556677'),
+    ('7b000006-0000-4000-8000-000000000006', '102 Lê Lợi, Bến Nghé, Quận 1, TP.HCM',              'nguyenvanan@gmail.com',     'd3898472-1438-4ab2-abb4-3e18d2e50c43', NULL),
+    ('7b000007-0000-4000-8000-000000000007', '7 Trần Hưng Đạo, Hoàn Kiếm, Hà Nội',                'tranbinh98@yahoo.com',      '5659de6b-2141-456f-b04d-cf99b7195927', NULL)
+ON CONFLICT ("receiver_id") DO NOTHING;

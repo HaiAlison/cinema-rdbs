@@ -26,6 +26,7 @@ import {
   AuditPromotionQueryDto,
   CreateBookingPaymentDto,
   CreateBookingProcedureDto,
+  IssueBookingInvoiceDto,
   QueryBookingListProcedureDto,
   QueryShowtimeRevenueDto,
   ReconcileDailyPaymentsQueryDto,
@@ -185,6 +186,31 @@ export class BookingsController {
     @Body() dto: CreateBookingPaymentDto,
   ) {
     return this.bookingsService.createPaymentForBooking(id, dto);
+  }
+
+  @Public()
+  @Get(':id/invoice-receivers')
+  @ApiOperation({
+    summary: '[Hoá đơn] Thông tin xuất hoá đơn đã lưu của khách đặt đơn này',
+  })
+  async listInvoiceReceivers(@Param('id', ParseUUIDPipe) id: string) {
+    return this.bookingsService.listInvoiceReceiversForBooking(id);
+  }
+
+  @Public()
+  @Post(':id/invoice')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary:
+      '[Hoá đơn] Xuất hoá đơn cho đơn đã thanh toán qua Stored Procedure sp_issue_booking_invoice',
+    description:
+      'Gửi receiver_id để dùng thông tin đã lưu, hoặc billing_address + billing_email (+ tax_code, company_name, representative cho hoá đơn doanh nghiệp). Chỉ đơn confirmed, tổng tiền > 0 và chưa xuất hoá đơn.',
+  })
+  async issueInvoice(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: IssueBookingInvoiceDto,
+  ) {
+    return this.bookingsService.issueInvoiceViaProcedure(id, dto);
   }
 
   // ===========================================================================

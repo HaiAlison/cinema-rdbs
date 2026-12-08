@@ -16,7 +16,7 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 --                    de tim kiem khong phan biet dau / hoa thuong.
 -- fn_search_pattern: mau LIKE '%...%' tu tu khoa nguoi dung (NULL khi rong),
 --                    da escape % _ \ de tim dung ky tu (vd: ma "BK_01").
--- Dat o file schema dau tien vi sp_search_showtimes (LANGUAGE sql) can ham ton tai luc tao.
+-- Dat o file schema dau tien de moi module (user, movie, showtime, booking...) deu dung duoc.
 -- =============================================================================
 CREATE OR REPLACE FUNCTION public.fn_search_norm(p_text TEXT)
 RETURNS TEXT
@@ -126,6 +126,53 @@ CREATE TABLE IF NOT EXISTS public.point_transaction (
     CONSTRAINT FK_point_transaction_membership FOREIGN KEY (membership_id) REFERENCES public.membership(id)
 );
 
+
+-- -----------------------------------------------------------------------------
+-- CORPORATE_CLIENT: doanh nghiệp nhận hóa đơn VAT (theo Mapping BTL1)
+-- Khóa chính là mã số thuế: 10 số (doanh nghiệp) hoặc 10 số + "-" + 3 số (chi nhánh).
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.corporate_client (
+    tax_code       VARCHAR(14)  NOT NULL,
+    created_at     TIMESTAMPTZ  DEFAULT now() NOT NULL,
+    updated_at     TIMESTAMPTZ  DEFAULT now(),
+    deleted_at     TIMESTAMPTZ,
+    company_name   VARCHAR(255) NOT NULL,
+    representative VARCHAR(100) NOT NULL,
+    CONSTRAINT PK_corporate_client PRIMARY KEY (tax_code),
+    CONSTRAINT chk_corporate_client_tax_code
+        CHECK (tax_code ~ '^[0-9]{10}(-[0-9]{3})?$'),
+    CONSTRAINT chk_corporate_client_company_name
+        CHECK (char_length(btrim(company_name)) >= 2),
+    CONSTRAINT chk_corporate_client_representative
+        CHECK (char_length(btrim(representative)) >= 2)
+);
+
+-- -----------------------------------------------------------------------------
+-- INVOICE_RECEIVER: thông tin xuất hóa đơn mà một người dùng lưu lại
+-- tax_code NULL  -> hóa đơn cá nhân; có tax_code -> hóa đơn cho doanh nghiệp.
+-- BOOKING.invoice_receiver_id trỏ tới bảng này (FK được tạo ở booking/01).
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.invoice_receiver (
+    receiver_id     UUID         DEFAULT public.uuid_generate_v4() NOT NULL,
+    created_at      TIMESTAMPTZ  DEFAULT now() NOT NULL,
+    updated_at      TIMESTAMPTZ  DEFAULT now(),
+    deleted_at      TIMESTAMPTZ,
+    billing_address VARCHAR(255) NOT NULL,
+    billing_email   VARCHAR(100) NOT NULL,
+    user_id         UUID         NOT NULL,
+    tax_code        VARCHAR(14),
+    CONSTRAINT PK_invoice_receiver PRIMARY KEY (receiver_id),
+    CONSTRAINT FK_invoice_receiver_users FOREIGN KEY (user_id)
+        REFERENCES public.users(id) ON DELETE RESTRICT,
+    CONSTRAINT FK_invoice_receiver_corporate_client FOREIGN KEY (tax_code)
+        REFERENCES public.corporate_client(tax_code) ON UPDATE CASCADE ON DELETE RESTRICT,
+    CONSTRAINT chk_invoice_receiver_billing_email
+        CHECK (billing_email ~* '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'),
+    CONSTRAINT chk_invoice_receiver_billing_address
+        CHECK (char_length(btrim(billing_address)) >= 5)
+);
+
+CREATE INDEX IF NOT EXISTS idx_invoice_receiver_user_id ON public.invoice_receiver(user_id);
 
 -- =============================================================================
 -- 3. ÁP DỤNG BỔ SUNG CÁC RÀNG BUỘC CHECK / SEMANTIC CONSTRAINTS QUA ALTER TABLE

@@ -308,83 +308,152 @@ $$;
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
--- SP 1: Danh sách suất chiếu (JOIN showtime + movie + room + cinema, WHERE + ORDER BY).
--- Liên quan bảng SHOWTIME của mục 2.1. Tham số NULL = bỏ qua điều kiện.
+-- SP 1: sp_search_showtimes — Danh sách suất chiếu
+-- JOIN showtime + movie + format + room + cinema, WHERE theo tham số người dùng nhập,
+-- ORDER BY theo cột người dùng chọn (danh sách trắng, không ghép chuỗi SQL).
+-- Liên quan bảng SHOWTIME của mục 2.1. Tham số NULL = bỏ qua điều kiện đó.
+-- Trả kết quả qua INOUT p_refcursor (giống 4 module còn lại):
+--   BEGIN; CALL sp_search_showtimes(..., 'cur'); FETCH ALL FROM cur; COMMIT;
 -- -----------------------------------------------------------------------------
--- Kiểu trả về có thêm format_id / format_name: phải DROP trước khi tạo lại.
+-- Phiên bản cũ là FUNCTION: xóa đi để tên chỉ còn trỏ tới PROCEDURE.
 DROP FUNCTION IF EXISTS sp_search_showtimes(TEXT, UUID, UUID, TIMESTAMPTZ, TIMESTAMPTZ, TEXT, NUMERIC);
+DROP FUNCTION IF EXISTS sp_stat_showtimes_by_movie(TIMESTAMPTZ, TIMESTAMPTZ, UUID, INT, NUMERIC);
+DROP PROCEDURE IF EXISTS sp_search_showtimes(TEXT, UUID, UUID, TIMESTAMPTZ, TIMESTAMPTZ, TEXT, NUMERIC, TEXT, TEXT, REFCURSOR);
+DROP PROCEDURE IF EXISTS sp_stat_showtimes_by_movie(TIMESTAMPTZ, TIMESTAMPTZ, UUID, INT, NUMERIC, REFCURSOR);
 
-CREATE OR REPLACE FUNCTION sp_search_showtimes(
-    p_keyword   TEXT        DEFAULT NULL,   -- tên phim / rạp / phòng / định dạng, không phân biệt dấu
-    p_cinema_id UUID        DEFAULT NULL,
-    p_room_id   UUID        DEFAULT NULL,
-    p_from      TIMESTAMPTZ DEFAULT NULL,
-    p_to        TIMESTAMPTZ DEFAULT NULL,
-    p_status    TEXT        DEFAULT NULL,
-    p_max_price NUMERIC     DEFAULT NULL)
-RETURNS TABLE (
-    showtime_id UUID, movie_id UUID, movie_name TEXT, cinema_id UUID, cinema_name TEXT,
-    room_id UUID, room_name TEXT, start_time TIMESTAMPTZ, end_time TIMESTAMPTZ,
-    language TEXT, subtitle_type TEXT, status TEXT, base_price NUMERIC,
-    available_seats INT, is_active BOOLEAN, format_id UUID, format_name TEXT)
-LANGUAGE sql STABLE AS $$
-    SELECT s.id, m.id, m.title::TEXT, c.id, c.name::TEXT, r.id, r.name::TEXT,
-           s.start_time, s.end_time, s.language::TEXT, s.subtitle_type::TEXT,
-           s.status::TEXT, s.base_price, s.available_seats, s.is_active,
-           s.format_id, f.format_name::TEXT
-    FROM showtime s
-    JOIN movie  m ON m.id = s.movie_id
-    LEFT JOIN format f ON f.id = s.format_id
-    JOIN room   r ON r.id = s.room_id
-    JOIN cinema c ON c.id = r.cinema_id
-    WHERE s.deleted_at IS NULL AND m.deleted_at IS NULL
-      AND r.deleted_at IS NULL AND c.deleted_at IS NULL
-      AND (public.fn_search_pattern(p_keyword) IS NULL
-           OR public.fn_search_norm(m.title)         LIKE public.fn_search_pattern(p_keyword)
-           OR public.fn_search_norm(c.name)          LIKE public.fn_search_pattern(p_keyword)
-           OR public.fn_search_norm(r.name)          LIKE public.fn_search_pattern(p_keyword)
-           OR public.fn_search_norm(f.format_name)   LIKE public.fn_search_pattern(p_keyword))
-      AND (p_cinema_id IS NULL OR c.id = p_cinema_id)
-      AND (p_room_id   IS NULL OR r.id = p_room_id)
-      AND (p_from      IS NULL OR s.start_time >= p_from)
-      AND (p_to        IS NULL OR s.start_time <  p_to)
-      AND (p_status    IS NULL OR s.status::TEXT = p_status)
-      AND (p_max_price IS NULL OR s.base_price <= p_max_price)
-    ORDER BY s.start_time, c.name, r.name;
+CREATE OR REPLACE PROCEDURE sp_search_showtimes(
+    p_keyword    TEXT        DEFAULT NULL,   -- tên phim / rạp / phòng / định dạng, không phân biệt dấu
+    p_cinema_id  UUID        DEFAULT NULL,
+    p_room_id    UUID        DEFAULT NULL,
+    p_from       TIMESTAMPTZ DEFAULT NULL,
+    p_to         TIMESTAMPTZ DEFAULT NULL,
+    p_status     TEXT        DEFAULT NULL,
+    p_max_price  NUMERIC     DEFAULT NULL,
+    p_sort_by    TEXT        DEFAULT 'start_time',  -- start_time | movie_name | cinema_name | base_price | available_seats | status
+    p_sort_dir   TEXT        DEFAULT 'ASC',         -- ASC | DESC
+    INOUT p_refcursor REFCURSOR DEFAULT 'cur_search_showtimes')
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_sort_by  TEXT := lower(COALESCE(NULLIF(btrim(p_sort_by), ''), 'start_time'));
+    v_sort_dir TEXT := upper(COALESCE(NULLIF(btrim(p_sort_dir), ''), 'ASC'));
+BEGIN
+    -- Kiểm tra tham số
+    IF v_sort_by NOT IN ('start_time', 'movie_name', 'cinema_name', 'base_price', 'available_seats', 'status') THEN
+        RAISE EXCEPTION 'Lỗi nhập liệu: Không hỗ trợ sắp xếp theo "%" (chỉ nhận: start_time, movie_name, cinema_name, base_price, available_seats, status)!', p_sort_by;
+    END IF;
+    IF v_sort_dir NOT IN ('ASC', 'DESC') THEN
+        RAISE EXCEPTION 'Lỗi nhập liệu: Chiều sắp xếp "%" không hợp lệ (chỉ nhận ASC hoặc DESC)!', p_sort_dir;
+    END IF;
+    IF p_status IS NOT NULL AND p_status NOT IN ('upcoming', 'open', 'full', 'ended', 'cancelled') THEN
+        RAISE EXCEPTION 'Lỗi nhập liệu: Trạng thái suất chiếu "%" không hợp lệ (upcoming, open, full, ended, cancelled)!', p_status;
+    END IF;
+    IF p_from IS NOT NULL AND p_to IS NOT NULL AND p_from >= p_to THEN
+        RAISE EXCEPTION 'Lỗi nhập liệu: Thời điểm bắt đầu tìm (%) phải trước thời điểm kết thúc (%)!', p_from, p_to;
+    END IF;
+    IF p_max_price IS NOT NULL AND p_max_price <= 0 THEN
+        RAISE EXCEPTION 'Lỗi nhập liệu: Giá vé tối đa phải lớn hơn 0 (nhận được: %)!', p_max_price;
+    END IF;
+
+    OPEN p_refcursor FOR
+        SELECT s.id AS showtime_id, m.id AS movie_id, m.title::TEXT AS movie_name,
+               c.id AS cinema_id, c.name::TEXT AS cinema_name,
+               r.id AS room_id, r.name::TEXT AS room_name,
+               s.start_time, s.end_time, s.language::TEXT AS language,
+               s.subtitle_type::TEXT AS subtitle_type, s.status::TEXT AS status,
+               s.base_price, s.available_seats, s.is_active,
+               s.format_id, f.format_name::TEXT AS format_name
+        FROM showtime s
+        JOIN movie  m ON m.id = s.movie_id
+        LEFT JOIN format f ON f.id = s.format_id
+        JOIN room   r ON r.id = s.room_id
+        JOIN cinema c ON c.id = r.cinema_id
+        WHERE s.deleted_at IS NULL AND m.deleted_at IS NULL
+          AND r.deleted_at IS NULL AND c.deleted_at IS NULL
+          AND (public.fn_search_pattern(p_keyword) IS NULL
+               OR public.fn_search_norm(m.title)       LIKE public.fn_search_pattern(p_keyword)
+               OR public.fn_search_norm(c.name)        LIKE public.fn_search_pattern(p_keyword)
+               OR public.fn_search_norm(r.name)        LIKE public.fn_search_pattern(p_keyword)
+               OR public.fn_search_norm(f.format_name) LIKE public.fn_search_pattern(p_keyword))
+          AND (p_cinema_id IS NULL OR c.id = p_cinema_id)
+          AND (p_room_id   IS NULL OR r.id = p_room_id)
+          AND (p_from      IS NULL OR s.start_time >= p_from)
+          AND (p_to        IS NULL OR s.start_time <  p_to)
+          AND (p_status    IS NULL OR s.status::TEXT = p_status)
+          AND (p_max_price IS NULL OR s.base_price <= p_max_price)
+        ORDER BY
+            -- Cột chữ
+            CASE WHEN v_sort_dir = 'ASC'  AND v_sort_by = 'movie_name'  THEN m.title::TEXT END ASC,
+            CASE WHEN v_sort_dir = 'DESC' AND v_sort_by = 'movie_name'  THEN m.title::TEXT END DESC,
+            CASE WHEN v_sort_dir = 'ASC'  AND v_sort_by = 'cinema_name' THEN c.name::TEXT  END ASC,
+            CASE WHEN v_sort_dir = 'DESC' AND v_sort_by = 'cinema_name' THEN c.name::TEXT  END DESC,
+            CASE WHEN v_sort_dir = 'ASC'  AND v_sort_by = 'status'      THEN s.status::TEXT END ASC,
+            CASE WHEN v_sort_dir = 'DESC' AND v_sort_by = 'status'      THEN s.status::TEXT END DESC,
+            -- Cột số
+            CASE WHEN v_sort_dir = 'ASC'  AND v_sort_by = 'base_price'      THEN s.base_price END ASC,
+            CASE WHEN v_sort_dir = 'DESC' AND v_sort_by = 'base_price'      THEN s.base_price END DESC,
+            CASE WHEN v_sort_dir = 'ASC'  AND v_sort_by = 'available_seats' THEN s.available_seats END ASC,
+            CASE WHEN v_sort_dir = 'DESC' AND v_sort_by = 'available_seats' THEN s.available_seats END DESC,
+            -- Cột thời gian (mặc định)
+            CASE WHEN v_sort_dir = 'ASC'  AND v_sort_by = 'start_time' THEN s.start_time END ASC,
+            CASE WHEN v_sort_dir = 'DESC' AND v_sort_by = 'start_time' THEN s.start_time END DESC,
+            -- Thứ tự phụ cố định để kết quả ổn định khi trùng giá trị
+            s.start_time ASC, c.name ASC, r.name ASC;
+END;
 $$;
 
 -- -----------------------------------------------------------------------------
--- SP 2: Thống kê theo phim (JOIN nhiều bảng + COUNT/SUM + GROUP BY + HAVING + WHERE + ORDER BY).
--- Số suất, số vé bán ra, doanh thu vé (booking đã confirmed) của từng phim.
--- HAVING lọc theo số suất tối thiểu và doanh thu tối thiểu do người dùng nhập.
+-- SP 2: sp_stat_showtimes_by_movie — Thống kê theo phim
+-- JOIN showtime + movie + room + cinema + booking + booking_detail,
+-- COUNT/SUM/MIN + GROUP BY phim + HAVING (số suất tối thiểu, doanh thu tối thiểu
+-- do người dùng nhập) + WHERE (khoảng thời gian, cụm rạp) + ORDER BY doanh thu giảm dần.
+-- Doanh thu chỉ tính vé của đơn đã confirmed, ghế còn hiệu lực (active/used).
 -- -----------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION sp_stat_showtimes_by_movie(
+CREATE OR REPLACE PROCEDURE sp_stat_showtimes_by_movie(
     p_from          TIMESTAMPTZ DEFAULT NULL,
     p_to            TIMESTAMPTZ DEFAULT NULL,
     p_cinema_id     UUID        DEFAULT NULL,
     p_min_showtimes INT         DEFAULT 1,
-    p_min_revenue   NUMERIC     DEFAULT 0)
-RETURNS TABLE (movie_id UUID, movie_name TEXT, total_showtimes BIGINT, tickets_sold BIGINT,
-               revenue NUMERIC, first_show TIMESTAMPTZ)
-LANGUAGE sql STABLE AS $$
-    SELECT m.id, m.title::TEXT,
-           COUNT(DISTINCT s.id),
-           COUNT(bd.id),
-           COALESCE(SUM(bd.price), 0),
-           MIN(s.start_time)
-    FROM showtime s
-    JOIN movie  m ON m.id = s.movie_id
-    JOIN room   r ON r.id = s.room_id
-    JOIN cinema c ON c.id = r.cinema_id
-    LEFT JOIN booking b ON b.showtime_id = s.id AND b.status = 'confirmed' AND b.deleted_at IS NULL
-    LEFT JOIN booking_detail bd ON bd.booking_id = b.id AND bd.status IN ('active', 'used') AND bd.deleted_at IS NULL
-    WHERE s.deleted_at IS NULL AND s.status <> 'cancelled'
-      AND m.deleted_at IS NULL AND r.deleted_at IS NULL AND c.deleted_at IS NULL
-      AND (p_from      IS NULL OR s.start_time >= p_from)
-      AND (p_to        IS NULL OR s.start_time <  p_to)
-      AND (p_cinema_id IS NULL OR c.id = p_cinema_id)
-    GROUP BY m.id, m.title
-    HAVING COUNT(DISTINCT s.id) >= COALESCE(p_min_showtimes, 1)
-       AND COALESCE(SUM(bd.price), 0) >= COALESCE(p_min_revenue, 0)
-    ORDER BY 5 DESC, 2;
+    p_min_revenue   NUMERIC     DEFAULT 0,
+    INOUT p_refcursor REFCURSOR DEFAULT 'cur_stat_showtimes_by_movie')
+LANGUAGE plpgsql AS $$
+BEGIN
+    -- Kiểm tra tham số
+    IF p_from IS NOT NULL AND p_to IS NOT NULL AND p_from >= p_to THEN
+        RAISE EXCEPTION 'Lỗi nhập liệu: Thời điểm bắt đầu thống kê (%) phải trước thời điểm kết thúc (%)!', p_from, p_to;
+    END IF;
+    IF p_min_showtimes IS NOT NULL AND p_min_showtimes < 1 THEN
+        RAISE EXCEPTION 'Lỗi nhập liệu: Số suất chiếu tối thiểu phải >= 1 (nhận được: %)!', p_min_showtimes;
+    END IF;
+    IF p_min_revenue IS NOT NULL AND p_min_revenue < 0 THEN
+        RAISE EXCEPTION 'Lỗi nhập liệu: Doanh thu tối thiểu không được âm (nhận được: %)!', p_min_revenue;
+    END IF;
+    IF p_cinema_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM cinema WHERE id = p_cinema_id AND deleted_at IS NULL
+    ) THEN
+        RAISE EXCEPTION 'Lỗi ràng buộc: Cụm rạp có id "%" không tồn tại hoặc đã bị xóa!', p_cinema_id;
+    END IF;
+
+    OPEN p_refcursor FOR
+        SELECT m.id                        AS movie_id,
+               m.title::TEXT               AS movie_name,
+               COUNT(DISTINCT s.id)        AS total_showtimes,
+               COUNT(bd.id)                AS tickets_sold,
+               COALESCE(SUM(bd.price), 0)  AS revenue,
+               MIN(s.start_time)           AS first_show
+        FROM showtime s
+        JOIN movie  m ON m.id = s.movie_id
+        JOIN room   r ON r.id = s.room_id
+        JOIN cinema c ON c.id = r.cinema_id
+        LEFT JOIN booking b ON b.showtime_id = s.id AND b.status = 'confirmed' AND b.deleted_at IS NULL
+        LEFT JOIN booking_detail bd ON bd.booking_id = b.id AND bd.status IN ('active', 'used') AND bd.deleted_at IS NULL
+        WHERE s.deleted_at IS NULL AND s.status <> 'cancelled'
+          AND m.deleted_at IS NULL AND r.deleted_at IS NULL AND c.deleted_at IS NULL
+          AND (p_from      IS NULL OR s.start_time >= p_from)
+          AND (p_to        IS NULL OR s.start_time <  p_to)
+          AND (p_cinema_id IS NULL OR c.id = p_cinema_id)
+        GROUP BY m.id, m.title
+        HAVING COUNT(DISTINCT s.id) >= COALESCE(p_min_showtimes, 1)
+           AND COALESCE(SUM(bd.price), 0) >= COALESCE(p_min_revenue, 0)
+        ORDER BY revenue DESC, movie_name ASC;
+END;
 $$;

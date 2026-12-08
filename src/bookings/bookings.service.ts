@@ -18,6 +18,7 @@ import {
   AddBookingSeatDto,
   CreateBookingPaymentDto,
   CreateBookingProcedureDto,
+  IssueBookingInvoiceDto,
   QueryBookingListProcedureDto,
   QueryShowtimeRevenueDto,
   UpdateBookingProcedureDto,
@@ -67,6 +68,7 @@ export class BookingsService {
       'Suất chiếu không khả dụng:',
       'Lỗi hội viên:',
       'Không đủ điều kiện khuyến mãi',
+      'Lỗi hoá đơn:',
     ];
 
     if (badRequestPrefixes.some((prefix) => rawMessage.startsWith(prefix))) {
@@ -675,6 +677,11 @@ export class BookingsService {
                 c.name AS cinema_name, c.address AS cinema_address,
                 b.promotion_id, p.code AS promotion_code, p.name AS promotion_name,
                 b.invoice_receiver_id, b.booking_time,
+                ir.billing_address AS invoice_billing_address,
+                ir.billing_email AS invoice_billing_email,
+                ir.tax_code AS invoice_tax_code,
+                cc.company_name AS invoice_company_name,
+                cc.representative AS invoice_representative,
                 b.ticket_total, b.combo_total, b.discount_amount, b.final_amount,
                 b.points_used, b.points_earned, b.status::TEXT AS status,
                 b.expire_at, b.confirmed_at, b.created_at, b.updated_at
@@ -685,6 +692,8 @@ export class BookingsService {
          JOIN public.room r ON r.id = st.room_id
          JOIN public.cinema c ON c.id = r.cinema_id
          LEFT JOIN public.promotion p ON p.id = b.promotion_id
+         LEFT JOIN public.invoice_receiver ir ON ir.receiver_id = b.invoice_receiver_id
+         LEFT JOIN public.corporate_client cc ON cc.tax_code = ir.tax_code
          WHERE b.id = $1::uuid AND b.deleted_at IS NULL`,
         [id],
       );
@@ -728,10 +737,91 @@ export class BookingsService {
         ),
       ]);
 
-      return { ...booking, tickets, combos, payments };
+      const {
+        invoice_billing_address,
+        invoice_billing_email,
+        invoice_tax_code,
+        invoice_company_name,
+        invoice_representative,
+        ...header
+      } = booking;
+      const invoice = booking.invoice_receiver_id
+        ? {
+            receiver_id: booking.invoice_receiver_id,
+            billing_address: invoice_billing_address,
+            billing_email: invoice_billing_email,
+            tax_code: invoice_tax_code,
+            company_name: invoice_company_name,
+            representative: invoice_representative,
+          }
+        : null;
+
+      return { ...header, invoice, tickets, combos, payments };
     } catch (error) {
       if (error instanceof NotFoundException) throw error;
       this.handleDatabaseError('getBookingDetail', error);
+    }
+  }
+
+  // ===========================================================================
+  // XUẤT HOÁ ĐƠN: GỌI STORED PROCEDURE sp_issue_booking_invoice
+  // ===========================================================================
+
+  /** Thông tin xuất hoá đơn đã lưu của khách đặt đơn này (để chọn lại nhanh). */
+  async listInvoiceReceiversForBooking(bookingId: string) {
+    try {
+      const [booking] = await this.bookingRepository.manager.query(
+        `SELECT user_id FROM public.booking WHERE id = $1::uuid AND deleted_at IS NULL`,
+        [bookingId],
+      );
+      if (!booking) {
+        throw new NotFoundException(
+          `Không tìm thấy: Đơn đặt vé với ID "${bookingId}" không tồn tại hoặc đã bị xóa!`,
+        );
+      }
+      return await this.bookingRepository.manager.query(
+        `SELECT ir.receiver_id, ir.billing_address, ir.billing_email, ir.tax_code,
+                cc.company_name, cc.representative
+         FROM public.invoice_receiver ir
+         LEFT JOIN public.corporate_client cc ON cc.tax_code = ir.tax_code
+         WHERE ir.user_id = $1::uuid AND ir.deleted_at IS NULL
+           AND (ir.tax_code IS NULL OR cc.deleted_at IS NULL)
+         ORDER BY ir.created_at DESC`,
+        [booking.user_id],
+      );
+    } catch (error) {
+      if (error instanceof NotFoundException) throw error;
+      this.handleDatabaseError('listInvoiceReceiversForBooking', error);
+    }
+  }
+
+  async issueInvoiceViaProcedure(
+    bookingId: string,
+    dto: IssueBookingInvoiceDto,
+  ) {
+    try {
+      const rows = await this.bookingRepository.query(
+        `CALL public.sp_issue_booking_invoice($1::uuid, $2::uuid, $3, $4, $5, $6, $7, NULL)`,
+        [
+          bookingId,
+          dto.receiver_id || null,
+          dto.billing_address || null,
+          dto.billing_email || null,
+          dto.tax_code || null,
+          dto.company_name || null,
+          dto.representative || null,
+        ],
+      );
+      const receiverId: string | null = rows?.[0]?.p_receiver_out ?? null;
+      const booking = await this.getBookingDetail(bookingId);
+      return {
+        message: `Đã xuất hoá đơn cho đơn "${booking.booking_code}".`,
+        receiverId,
+        booking,
+      };
+    } catch (error) {
+      if (error instanceof NotFoundException) throw error;
+      this.handleDatabaseError('sp_issue_booking_invoice', error);
     }
   }
 }

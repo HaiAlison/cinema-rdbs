@@ -160,3 +160,49 @@ SELECT
     m.member_code, 
     fn_audit_user_point_history(m.id, EXTRACT(YEAR FROM CURRENT_DATE)::INT) AS error_discrepancy_count
 FROM "membership" m;
+
+
+-- =============================================================================
+-- 5. TEST MỤC 1.1: RÀNG BUỘC BẢNG CORPORATE_CLIENT / INVOICE_RECEIVER
+-- =============================================================================
+DO $$
+BEGIN
+    INSERT INTO "corporate_client" ("tax_code", "company_name", "representative")
+    VALUES ('12345', 'Công ty Sai MST', 'Người Đại Diện');
+    RAISE EXCEPTION 'FAIL 5.1: lẽ ra phải chặn mã số thuế sai định dạng';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+    RAISE NOTICE '[PASS 5.1] CHECK mã số thuế: %', SQLERRM;
+END;
+$$;
+
+DO $$
+BEGIN
+    INSERT INTO "invoice_receiver" ("billing_address", "billing_email", "user_id", "tax_code")
+    VALUES ('12 Nguyễn Văn Bảo, Gò Vấp', 'ketoan@saomai-soft.vn',
+            'd3898472-1438-4ab2-abb4-3e18d2e50c43', '9999999999');
+    RAISE EXCEPTION 'FAIL 5.2: lẽ ra phải chặn mã số thuế chưa đăng ký';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+    RAISE NOTICE '[PASS 5.2] FK doanh nghiệp: %', SQLERRM;
+END;
+$$;
+
+DO $$
+BEGIN
+    INSERT INTO "invoice_receiver" ("billing_address", "billing_email", "user_id", "tax_code")
+    VALUES ('12 Nguyễn Văn Bảo, Gò Vấp', 'khong-phai-email',
+            'd3898472-1438-4ab2-abb4-3e18d2e50c43', NULL);
+    RAISE EXCEPTION 'FAIL 5.3: lẽ ra phải chặn email sai định dạng';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+    RAISE NOTICE '[PASS 5.3] CHECK email hóa đơn: %', SQLERRM;
+END;
+$$;
+
+-- Danh sách người nhận hóa đơn kèm doanh nghiệp (NULL = hóa đơn cá nhân)
+SELECT u.code, ir.billing_email, ir.tax_code, cc.company_name
+FROM "invoice_receiver" ir
+JOIN "users" u ON u.id = ir.user_id
+LEFT JOIN "corporate_client" cc ON cc.tax_code = ir.tax_code
+ORDER BY u.code, cc.company_name NULLS LAST;
