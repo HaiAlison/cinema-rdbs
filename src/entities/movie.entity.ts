@@ -1,5 +1,5 @@
 import { BaseTimeStampEntity } from 'src/utils/config/database/base-entity';
-import { Column, Entity, ManyToMany } from 'typeorm';
+import { Column, Entity, JoinColumn, ManyToMany, ManyToOne, OneToMany } from 'typeorm';
 import { FormatEntity } from './format.entity';
 
 export enum EMovieStatus {
@@ -62,4 +62,18 @@ export class MovieEntity extends BaseTimeStampEntity {
 
   @ManyToMany(() => FormatEntity, (format) => format.movies)
   formats: FormatEntity[];
+
+  // Quan he de quy SEQUEL_OF: phim nay la phan tiep theo cua sequel_of (trg_validate_movie_sequel)
+  @Column({ type: 'uuid', nullable: true })
+  sequel_of_id?: string | null;
+
+  @ManyToOne(() => MovieEntity, (movie) => movie.sequels, {
+    nullable: true,
+    onDelete: 'SET NULL',
+  })
+  @JoinColumn({ name: 'sequel_of_id' })
+  sequel_of?: MovieEntity | null;
+
+  @OneToMany(() => MovieEntity, (movie) => movie.sequel_of)
+  sequels?: MovieEntity[];
 }

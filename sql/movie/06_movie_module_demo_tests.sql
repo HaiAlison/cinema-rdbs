@@ -304,6 +304,74 @@ END;
 $$;
 
 
+-- 2.2.1e Quan he de quy SEQUEL_OF (trg_validate_movie_sequel + sp_insert/sp_update_movie); rollback cuoi block
+DO $$
+DECLARE
+    c_dune1  CONSTANT UUID := '22222222-2222-4222-8222-222222222207';
+    c_dune2  CONSTANT UUID := '22222222-2222-4222-8222-222222222201';
+    c_2d     CONSTANT UUID := '21111111-1111-4111-8111-111111111101';
+    v_id     UUID;
+    v_failed BOOLEAN;
+BEGIN
+    BEGIN
+        -- a) Tao Dune 3 la phan tiep theo cua Dune 2 qua sp_insert_movie
+        CALL public.sp_insert_movie(
+            'Dune: Hành Tinh Cát - Phần 3', 'Phan tiep theo cua thien su thi tren hanh tinh Arrakis.',
+            150, 'T16', DATE '2026-12-18',
+            p_format_ids => ARRAY[c_2d], p_new_id => v_id, p_sequel_of_id => c_dune2
+        );
+        ASSERT (SELECT sequel_of_id FROM public.movie WHERE id = v_id) = c_dune2, 'a) Dune 3 phai la phan sau cua Dune 2';
+        RAISE NOTICE '[PASS 2.2.1e-a] Tao phan tiep theo qua sp_insert_movie';
+
+        -- b) Vong lap: dat Dune 1 la phan tiep theo cua Dune 3 (Dune 3 -> Dune 2 -> Dune 1)
+        v_failed := FALSE;
+        BEGIN
+            CALL public.sp_update_movie(c_dune1, p_sequel_of_id => v_id);
+        EXCEPTION WHEN OTHERS THEN
+            v_failed := TRUE;
+            RAISE NOTICE '[PASS 2.2.1e-b] Chan vong lap / thu tu khoi chieu: %', SQLERRM;
+        END;
+        IF NOT v_failed THEN RAISE EXCEPTION 'FAIL 2.2.1e-b: Khong chan vong lap SEQUEL_OF'; END IF;
+
+        -- c) Phan sau khoi chieu som hon phan truoc
+        v_failed := FALSE;
+        BEGIN
+            CALL public.sp_update_movie(v_id, p_release_date => DATE '2020-01-01');
+        EXCEPTION WHEN OTHERS THEN
+            v_failed := TRUE;
+            RAISE NOTICE '[PASS 2.2.1e-c] Chan phan sau khoi chieu som hon phan truoc: %', SQLERRM;
+        END;
+        IF NOT v_failed THEN RAISE EXCEPTION 'FAIL 2.2.1e-c: Khong chan thu tu khoi chieu'; END IF;
+
+        -- d) Tu lien ket chinh no
+        v_failed := FALSE;
+        BEGIN
+            UPDATE public.movie SET sequel_of_id = id WHERE id = v_id;
+        EXCEPTION WHEN OTHERS THEN
+            v_failed := TRUE;
+            RAISE NOTICE '[PASS 2.2.1e-d] Chan phim la phan tiep theo cua chinh no: %', SQLERRM;
+        END;
+        IF NOT v_failed THEN RAISE EXCEPTION 'FAIL 2.2.1e-d: Khong chan tu lien ket'; END IF;
+
+        -- e) Go lien ket bang p_clear_sequel
+        CALL public.sp_update_movie(v_id, p_clear_sequel => TRUE);
+        ASSERT (SELECT sequel_of_id FROM public.movie WHERE id = v_id) IS NULL, 'e) sequel_of_id phai ve NULL';
+        RAISE NOTICE '[PASS 2.2.1e-e] Go lien ket phan truoc bang p_clear_sequel';
+
+        RAISE EXCEPTION 'ROLLBACK_SEQUEL_TEST';
+    EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM <> 'ROLLBACK_SEQUEL_TEST' THEN RAISE; END IF;
+    END;
+END;
+$$;
+
+-- Chuoi phan phim (truy van de quy): moi phim kem phan truoc truc tiep
+SELECT m.title AS phim, p.title AS phan_truoc
+FROM public.movie m
+JOIN public.movie p ON p.id = m.sequel_of_id
+WHERE m.deleted_at IS NULL
+ORDER BY p.release_date;
+
 -- 3. TEST MUC 2.3: 2 STORED PROCEDURES TRUY VAN HIEN THI DU LIEU
 BEGIN;
 CALL public.sp_get_movies_with_formats(NULL, NULL, NULL, 'now_showing', 'release_desc', 'cur_movies_formats');

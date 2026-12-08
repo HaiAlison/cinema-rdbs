@@ -101,6 +101,14 @@ export class CreateMovieProcedureDto {
   @IsArray()
   @IsUUID('4', { each: true })
   format_ids?: string[];
+
+  @ApiPropertyOptional({
+    example: '22222222-2222-4222-8222-222222222201',
+    description: 'Phim phần trước (SEQUEL_OF). Bỏ trống nếu phim không phải phần tiếp theo.',
+  })
+  @IsOptional()
+  @IsUUID('4')
+  sequel_of_id?: string;
 }
 
 export class UpdateMovieProcedureDto {
@@ -185,6 +193,20 @@ export class UpdateMovieProcedureDto {
   @ArrayNotEmpty()
   @IsUUID('4', { each: true })
   format_ids?: string[];
+
+  @ApiPropertyOptional({
+    example: '22222222-2222-4222-8222-222222222207',
+    description: 'Gán/đổi phim phần trước (SEQUEL_OF). Bỏ trống: giữ nguyên.',
+  })
+  @IsOptional()
+  @IsUUID('4')
+  sequel_of_id?: string;
+
+  @ApiPropertyOptional({ example: false, description: 'Đặt true để gỡ liên kết phần trước' })
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  clear_sequel?: boolean;
 }
 
 export class QueryMovieWithFormatsDto {

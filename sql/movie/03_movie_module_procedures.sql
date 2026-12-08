@@ -26,7 +26,9 @@ CREATE OR REPLACE PROCEDURE public.sp_insert_movie(
     p_genres            TEXT[]  DEFAULT NULL,
     p_actors            TEXT[]  DEFAULT NULL,
     p_format_ids        UUID[]  DEFAULT NULL,
-    INOUT p_new_id      UUID    DEFAULT NULL
+    INOUT p_new_id      UUID    DEFAULT NULL,
+    -- Dat sau p_new_id de cac loi goi theo vi tri cu (15 tham so) van chay dung.
+    p_sequel_of_id      UUID    DEFAULT NULL
 )
 LANGUAGE plpgsql
 AS $$
@@ -99,7 +101,7 @@ BEGIN
     INSERT INTO public.movie (
         id, title, description, duration_minutes, age_rating, original_language,
         director, poster_url, trailer_url, status, release_date, end_date,
-        created_at, updated_at
+        sequel_of_id, created_at, updated_at
     )
     VALUES (
         p_new_id,
@@ -114,6 +116,7 @@ BEGIN
         v_status::public.movie_status_enum,
         p_release_date,
         p_end_date,
+        p_sequel_of_id,   -- trg_validate_movie_sequel kiem tra phan truoc
         now(),
         now()
     );
@@ -172,6 +175,7 @@ $$;
 --     theo mang (go dinh dang khong con trong mang, them dinh dang moi). Thu tu: go -> cap nhat
 --     phim -> them, de trigger thoi luong / dinh dang cao cap kiem tra tren trang thai cuoi.
 --     Go dinh dang dang co suat chieu chua dien ra bi trg_movie_format_in_use chan.
+--   + p_sequel_of_id : gan / doi phim phan truoc (SEQUEL_OF); p_clear_sequel = TRUE : go lien ket
 DROP PROCEDURE IF EXISTS public.sp_update_movie;
 CREATE OR REPLACE PROCEDURE public.sp_update_movie(
     p_movie_id          UUID,
@@ -187,7 +191,9 @@ CREATE OR REPLACE PROCEDURE public.sp_update_movie(
     p_director          VARCHAR DEFAULT NULL,
     p_poster_url        VARCHAR DEFAULT NULL,
     p_trailer_url       VARCHAR DEFAULT NULL,
-    p_format_ids        UUID[]  DEFAULT NULL
+    p_format_ids        UUID[]  DEFAULT NULL,
+    p_sequel_of_id      UUID    DEFAULT NULL,
+    p_clear_sequel      BOOLEAN DEFAULT FALSE
 )
 LANGUAGE plpgsql
 AS $$
@@ -245,6 +251,10 @@ BEGIN
 
     IF p_release_date IS NOT NULL AND p_release_date < DATE '1900-01-01' THEN
         RAISE EXCEPTION 'Ngày khởi chiếu phải từ năm 1900 trở đi.';
+    END IF;
+
+    IF p_clear_sequel IS TRUE AND p_sequel_of_id IS NOT NULL THEN
+        RAISE EXCEPTION 'Không thể vừa gán phim phần trước vừa gỡ liên kết phần trước trong cùng một lần cập nhật.';
     END IF;
 
     v_final_title := COALESCE(trim(p_title), v_old_movie.title);
@@ -310,6 +320,10 @@ BEGIN
                                 WHEN p_trailer_url IS NULL THEN trailer_url
                                 WHEN trim(p_trailer_url) = '' THEN NULL
                                 ELSE trim(p_trailer_url)
+                            END,
+        sequel_of_id      = CASE
+                                WHEN p_clear_sequel IS TRUE THEN NULL
+                                ELSE COALESCE(p_sequel_of_id, sequel_of_id)
                             END,
         updated_at        = now()
     WHERE id = p_movie_id;

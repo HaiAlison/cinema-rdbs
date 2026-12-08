@@ -1,7 +1,7 @@
 -- =============================================================================
 -- BTL2 - MODULE 2: MOVIE & FORMAT (Nguyen Gia Bao - 2452127)
 -- FILE: 04_movie_module_triggers.sql
--- MUC 2.2.1 (Triggers rang buoc nghiep vu lien bang)
+-- MUC 2.2.1 (Triggers rang buoc nghiep vu lien bang + quan he de quy SEQUEL_OF)
 -- MUC 2.2.2 (Triggers tinh thuoc tinh dan xuat: B1, B2 -> A & is_now_showing)
 -- =============================================================================
 
@@ -191,6 +191,96 @@ CREATE TRIGGER trg_validate_movie_update_schedule
 BEFORE UPDATE OF status, release_date, end_date, duration_minutes ON public.movie
 FOR EACH ROW
 EXECUTE FUNCTION public.fn_trg_validate_movie_update_schedule();
+
+
+-- Trigger 4: Kiem tra quan he de quy SEQUEL_OF (movie.sequel_of_id -> movie.id)
+-- DML tac dong: INSERT, UPDATE OF sequel_of_id, release_date tren bang public.movie
+-- Cac rang buoc ma FK / CHECK khong the hien duoc:
+--   a) Phim phan truoc phai ton tai va chua bi xoa mem (deleted_at IS NULL) khi gan lien ket moi.
+--   b) Phan sau khong duoc khoi chieu som hon phan truoc (ca khi doi release_date cua mot trong hai phim).
+--   c) Khong tao vong lap A -> B -> ... -> A (duyet nguoc chuoi phan truoc bang WITH RECURSIVE).
+CREATE OR REPLACE FUNCTION public.fn_trg_validate_movie_sequel()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_prequel     RECORD;
+    v_early_title VARCHAR;
+    v_early_date  DATE;
+    v_link_change BOOLEAN;
+BEGIN
+    v_link_change := TG_OP = 'INSERT' OR NEW.sequel_of_id IS DISTINCT FROM OLD.sequel_of_id;
+
+    IF NEW.sequel_of_id IS NOT NULL THEN
+        IF NEW.sequel_of_id = NEW.id THEN
+            RAISE EXCEPTION 'Phim "%" không thể là phần tiếp theo của chính nó.', NEW.title;
+        END IF;
+
+        SELECT id, title, release_date, deleted_at
+        INTO v_prequel
+        FROM public.movie
+        WHERE id = NEW.sequel_of_id;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Không tìm thấy phim phần trước có id = %.', NEW.sequel_of_id;
+        END IF;
+
+        -- a) Chi chan khi gan lien ket moi: phan truoc bi xoa mem sau nay khong lam hong phan sau.
+        IF v_link_change AND v_prequel.deleted_at IS NOT NULL THEN
+            RAISE EXCEPTION 'Phim phần trước "%" đã bị xóa, không thể liên kết.', v_prequel.title;
+        END IF;
+
+        -- b) Thu tu khoi chieu so voi phan truoc
+        IF v_prequel.deleted_at IS NULL AND NEW.release_date < v_prequel.release_date THEN
+            RAISE EXCEPTION 'Phim "%" (khởi chiếu %) không thể là phần tiếp theo của "%" vì khởi chiếu sớm hơn phần trước (%).',
+                NEW.title, NEW.release_date, v_prequel.title, v_prequel.release_date;
+        END IF;
+
+        -- c) Chong vong lap: neu NEW.id nam trong chuoi phan truoc cua phim duoc chon
+        IF v_link_change AND TG_OP = 'UPDATE' AND EXISTS (
+            WITH RECURSIVE prequel_chain (id, sequel_of_id, depth) AS (
+                SELECT m.id, m.sequel_of_id, 1
+                FROM public.movie m
+                WHERE m.id = NEW.sequel_of_id
+                UNION ALL
+                SELECT m.id, m.sequel_of_id, pc.depth + 1
+                FROM public.movie m
+                JOIN prequel_chain pc ON m.id = pc.sequel_of_id
+                WHERE pc.depth < 100
+            )
+            SELECT 1 FROM prequel_chain WHERE id = NEW.id
+        ) THEN
+            RAISE EXCEPTION 'Không thể đặt "%" làm phần tiếp theo của "%": "%" đã là phần trước (trực tiếp hoặc gián tiếp) của "%", sẽ tạo vòng lặp.',
+                NEW.title, v_prequel.title, NEW.title, v_prequel.title;
+        END IF;
+    END IF;
+
+    -- b) Doi release_date cua phim dang co phan sau: phan sau khong duoc khoi chieu som hon
+    IF TG_OP = 'UPDATE' AND NEW.release_date > OLD.release_date THEN
+        SELECT title, release_date
+        INTO v_early_title, v_early_date
+        FROM public.movie
+        WHERE sequel_of_id = NEW.id
+          AND deleted_at IS NULL
+          AND release_date < NEW.release_date
+        ORDER BY release_date
+        LIMIT 1;
+
+        IF FOUND THEN
+            RAISE EXCEPTION 'Không thể dời ngày khởi chiếu của "%" sang %: phần tiếp theo "%" khởi chiếu ngày %.',
+                NEW.title, NEW.release_date, v_early_title, v_early_date;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_validate_movie_sequel ON public.movie;
+CREATE TRIGGER trg_validate_movie_sequel
+BEFORE INSERT OR UPDATE OF sequel_of_id, release_date ON public.movie
+FOR EACH ROW
+EXECUTE FUNCTION public.fn_trg_validate_movie_sequel();
 
 
 -- =============================================================================

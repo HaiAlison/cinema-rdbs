@@ -29,7 +29,7 @@ END $$;
 -- 2. TAO CAC BANG THEO DUNG THIET KE EERD & MAPPING (6 BANG)
 
 -- 2.1 Bang MOVIE (Thuc the manh)
--- Dong bo EERD: bao gom 12 cot co ban + 1 thuoc tinh dan xuat co san (is_now_showing)
+-- Dong bo EERD: bao gom 12 cot co ban + sequel_of_id (quan he de quy SEQUEL_OF) + 1 thuoc tinh dan xuat co san (is_now_showing)
 -- + 3 thuoc tinh dan xuat B -> A (total_formats, max_format_surcharge, movie_tier)
 -- va 3 cot audit/soft-delete (created_at, updated_at, deleted_at).
 CREATE TABLE IF NOT EXISTS public.movie (
@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS public.movie (
     total_formats        INTEGER DEFAULT 0 NOT NULL,
     max_format_surcharge NUMERIC(12, 2) DEFAULT 0.00 NOT NULL,
     movie_tier           VARCHAR(20) DEFAULT 'standard' NOT NULL,
+    -- Quan he de quy SEQUEL_OF (1:N): phim nay la phan tiep theo cua phim sequel_of_id
+    sequel_of_id         UUID,
     -- Cot audit & soft-delete chuan he thong
     created_at           TIMESTAMPTZ DEFAULT now() NOT NULL,
     updated_at           TIMESTAMPTZ DEFAULT now() NOT NULL,
@@ -120,6 +122,7 @@ ALTER TABLE public.movie ADD COLUMN IF NOT EXISTS movie_tier           VARCHAR(2
 ALTER TABLE public.movie ADD COLUMN IF NOT EXISTS created_at           TIMESTAMPTZ DEFAULT now() NOT NULL;
 ALTER TABLE public.movie ADD COLUMN IF NOT EXISTS updated_at           TIMESTAMPTZ DEFAULT now() NOT NULL;
 ALTER TABLE public.movie ADD COLUMN IF NOT EXISTS deleted_at           TIMESTAMPTZ;
+ALTER TABLE public.movie ADD COLUMN IF NOT EXISTS sequel_of_id         UUID;
 
 ALTER TABLE public.format ADD COLUMN IF NOT EXISTS is_active  BOOLEAN DEFAULT TRUE NOT NULL;
 ALTER TABLE public.format ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now() NOT NULL;
@@ -171,6 +174,18 @@ ALTER TABLE public.movie DROP CONSTRAINT IF EXISTS chk_movie_tier_valid;
 ALTER TABLE public.movie ADD CONSTRAINT chk_movie_tier_valid
     CHECK (movie_tier IN ('standard', 'featured', 'blockbuster'));
 
+-- 3.1b Quan he de quy SEQUEL_OF (EERD: MOVIE 1 --- N MOVIE)
+-- Moi phim co toi da 1 phan truoc (sequel_of_id), mot phim co the co nhieu phan sau.
+-- Xoa cung phim phan truoc -> cac phan sau tu go lien ket (ON DELETE SET NULL).
+-- Kiem tra ton tai / da xoa / thu tu khoi chieu / vong lap: trigger trg_validate_movie_sequel (file 04).
+ALTER TABLE public.movie DROP CONSTRAINT IF EXISTS fk_movie_sequel_of;
+ALTER TABLE public.movie ADD CONSTRAINT fk_movie_sequel_of
+    FOREIGN KEY (sequel_of_id) REFERENCES public.movie(id) ON DELETE SET NULL;
+
+ALTER TABLE public.movie DROP CONSTRAINT IF EXISTS chk_movie_not_sequel_of_itself;
+ALTER TABLE public.movie ADD CONSTRAINT chk_movie_not_sequel_of_itself
+    CHECK (sequel_of_id IS NULL OR sequel_of_id <> id);
+
 -- 3.2 Rang buoc bang FORMAT
 ALTER TABLE public.format DROP CONSTRAINT IF EXISTS chk_format_name_not_empty;
 ALTER TABLE public.format ADD CONSTRAINT chk_format_name_not_empty
@@ -211,4 +226,5 @@ CREATE UNIQUE INDEX uq_format_name_active
 
 CREATE INDEX IF NOT EXISTS idx_movie_format_movie_id  ON public.movie_format (movie_id);
 CREATE INDEX IF NOT EXISTS idx_movie_format_format_id ON public.movie_format (format_id);
+CREATE INDEX IF NOT EXISTS idx_movie_sequel_of        ON public.movie (sequel_of_id) WHERE sequel_of_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_movie_status_release   ON public.movie (status, release_date) WHERE deleted_at IS NULL;

@@ -18,7 +18,7 @@ VALUES
     ('21111111-1111-4111-8111-111111111106', '35mm Film',   'Định dạng phim nhựa cũ đã ngừng áp dụng', 20000.00, FALSE)
 ON CONFLICT (id) DO NOTHING;
 
--- 2. Bang MOVIE (6 phim thuc te)
+-- 2. Bang MOVIE (8 phim thuc te, trong do 2 phim phan truoc cho SEQUEL_OF)
 INSERT INTO public.movie (
     id, title, description, duration_minutes, age_rating, original_language,
     director, poster_url, trailer_url, status, release_date, end_date
@@ -77,10 +77,40 @@ VALUES
         'https://www.cgv.vn/media/catalog/sgmua.jpg',
         'https://www.youtube.com/watch?v=sgmua',
         'coming_soon', DATE '2026-12-20', DATE '2027-01-31'
+    ),
+    -- 2 phim phan truoc (da ngung chieu) de minh hoa quan he de quy SEQUEL_OF
+    (
+        '22222222-2222-4222-8222-222222222207',
+        'Dune: Hành Tinh Cát',
+        'Paul Atreides cùng gia tộc Atreides tiếp quản hành tinh sa mạc Arrakis và bị cuốn vào âm mưu phản bội.',
+        155, 'T13', 'en', 'Denis Villeneuve',
+        'https://www.cgv.vn/media/catalog/dune1.jpg',
+        'https://www.youtube.com/watch?v=n9xhJrPXop4',
+        'ended', DATE '2021-10-22', DATE '2021-12-31'
+    ),
+    (
+        '22222222-2222-4222-8222-222222222208',
+        'Inside Out: Những Mảnh Ghép Cảm Xúc',
+        'Năm cảm xúc Vui, Buồn, Giận, Sợ, Chán điều khiển tâm trí cô bé Riley khi gia đình chuyển tới San Francisco.',
+        95, 'P', 'en', 'Pete Docter',
+        'https://www.cgv.vn/media/catalog/insideout1.jpg',
+        'https://www.youtube.com/watch?v=yRUAzGQ3nSY',
+        'ended', DATE '2015-06-19', DATE '2015-09-30'
     )
 ON CONFLICT (id) DO NOTHING;
 
--- 3. Bang MOVIE_FORMAT (12 dong lien ket phim - dinh dang chieu)
+-- 2b. Quan he de quy SEQUEL_OF: Dune 2 -> Dune, Inside Out 2 -> Inside Out
+--     (chay sau khi ca hai phim da ton tai; trg_validate_movie_sequel kiem tra thu tu khoi chieu)
+UPDATE public.movie AS m
+SET sequel_of_id = v.prequel_id::UUID
+FROM (VALUES
+    ('22222222-2222-4222-8222-222222222201', '22222222-2222-4222-8222-222222222207'),
+    ('22222222-2222-4222-8222-222222222204', '22222222-2222-4222-8222-222222222208')
+) AS v (movie_id, prequel_id)
+WHERE m.id = v.movie_id::UUID
+  AND m.sequel_of_id IS NULL;
+
+-- 3. Bang MOVIE_FORMAT (14 dong lien ket phim - dinh dang chieu)
 INSERT INTO public.movie_format (movie_id, format_id)
 VALUES
     -- Dune 2: 2D, IMAX, 4DX, ScreenX -> 4 dinh dang, max 70000 -> blockbuster
@@ -100,7 +130,9 @@ VALUES
     ('22222222-2222-4222-8222-222222222205', '21111111-1111-4111-8111-111111111101'),
     ('22222222-2222-4222-8222-222222222205', '21111111-1111-4111-8111-111111111105'),
     -- Phim ngan 35 phut: chi 2D -> 1 dinh dang, max 0 -> standard
-    ('22222222-2222-4222-8222-222222222206', '21111111-1111-4111-8111-111111111101')
+    ('22222222-2222-4222-8222-222222222206', '21111111-1111-4111-8111-111111111101'),
+    ('22222222-2222-4222-8222-222222222207', '21111111-1111-4111-8111-111111111101'),
+    ('22222222-2222-4222-8222-222222222208', '21111111-1111-4111-8111-111111111101')
 ON CONFLICT (movie_id, format_id) DO NOTHING;
 
 -- 4. Bang MOVIE_GENRE (12 dong)

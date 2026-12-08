@@ -76,7 +76,8 @@ export class MoviesService {
   async findOne(id: string) {
     return this.movieRepository.findOne({
       where: { id },
-      relations: { formats: true },
+      relations: { formats: true, sequel_of: true, sequels: true },
+      order: { sequels: { release_date: 'ASC' } },
     });
   }
 
@@ -110,7 +111,7 @@ export class MoviesService {
       const result = await this.movieRepository.query(
         `CALL public.sp_insert_movie(
           $1, $2, $3, $4, $5::DATE, $6::DATE, $7, $8, $9, $10, $11,
-          $12::TEXT[], $13::TEXT[], $14::UUID[], NULL
+          $12::TEXT[], $13::TEXT[], $14::UUID[], NULL, $15::UUID
         )`,
         [
           dto.title,
@@ -127,6 +128,7 @@ export class MoviesService {
           dto.genres ?? null,
           dto.actors ?? null,
           dto.format_ids ?? null,
+          dto.sequel_of_id ?? null,
         ],
       );
       return {
@@ -143,7 +145,7 @@ export class MoviesService {
       await this.movieRepository.query(
         `CALL public.sp_update_movie(
           $1::UUID, $2, $3, $4, $5, $6::DATE, $7::DATE, $8::BOOLEAN,
-          $9, $10, $11, $12, $13, $14::UUID[]
+          $9, $10, $11, $12, $13, $14::UUID[], $15::UUID, $16::BOOLEAN
         )`,
         [
           id,
@@ -160,6 +162,8 @@ export class MoviesService {
           dto.poster_url ?? null,
           dto.trailer_url ?? null,
           dto.format_ids ?? null,
+          dto.sequel_of_id ?? null,
+          dto.clear_sequel ?? false,
         ],
       );
       return { message: `Cập nhật phim ${id} thành công qua Stored Procedure` };
