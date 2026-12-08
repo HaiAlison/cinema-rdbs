@@ -31,11 +31,29 @@ $$;
 
 -- Case 1.2: INSERT thất bại do tuổi < 13 (Test thông báo lỗi cụ thể)
 -- KỲ VỌNG: Lỗi "Khách hàng sinh ngày ... chưa đủ 13 tuổi"
--- CALL sp_insert_user('DEMO_FAIL', 'Bé Nhỏ', 'kid@gmail.com', '0912111222', '2020-01-01', 'Hà Nội', 'pass', 'customer', NULL);
+DO $$
+DECLARE v_id UUID;
+BEGIN
+    CALL sp_insert_user('DEMO_FAIL', 'Bé Nhỏ', 'kid@gmail.com', '0912111222', '2020-01-01', 'Hà Nội', 'pass', 'customer', v_id);
+    RAISE EXCEPTION 'FAIL 1.2: lẽ ra phải bị chặn (chưa đủ 13 tuổi)';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL 1.2%' THEN RAISE; END IF;
+    RAISE NOTICE '[PASS 1.2] Bị chặn đúng: %', SQLERRM;
+END;
+$$;
 
 -- Case 1.3: INSERT thất bại do Email sai định dạng
 -- KỲ VỌNG: Lỗi "Địa chỉ email không đúng định dạng chuẩn"
--- CALL sp_insert_user('DEMO_FAIL2', 'User Sai Mail', 'not-an-email', '0912111222', '1995-01-01', 'Hà Nội', 'pass', 'customer', NULL);
+DO $$
+DECLARE v_id UUID;
+BEGIN
+    CALL sp_insert_user('DEMO_FAIL2', 'User Sai Mail', 'not-an-email', '0912111222', '1995-01-01', 'Hà Nội', 'pass', 'customer', v_id);
+    RAISE EXCEPTION 'FAIL 1.3: lẽ ra phải bị chặn (email sai định dạng)';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL 1.3%' THEN RAISE; END IF;
+    RAISE NOTICE '[PASS 1.3] Bị chặn đúng: %', SQLERRM;
+END;
+$$;
 
 -- Case 1.4: UPDATE thông tin người dùng
 CALL sp_update_user(
@@ -48,7 +66,15 @@ CALL sp_update_user(
 
 -- Case 1.5: DELETE - Test trường hợp bị từ chối do có điểm hoặc đơn vé
 -- KỲ VỌNG: Bị từ chối vì còn điểm CGV Points
--- CALL sp_delete_user('d3898472-1438-4ab2-abb4-3e18d2e50c43');
+DO $$
+BEGIN
+    CALL sp_delete_user('d3898472-1438-4ab2-abb4-3e18d2e50c43');
+    RAISE EXCEPTION 'FAIL 1.5: lẽ ra phải bị chặn (còn điểm / còn đơn vé)';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL 1.5%' THEN RAISE; END IF;
+    RAISE NOTICE '[PASS 1.5] Bị chặn đúng: %', SQLERRM;
+END;
+$$;
 
 
 -- =============================================================================
@@ -57,8 +83,16 @@ CALL sp_update_user(
 
 -- Case 2.1: Test Trigger 2.2.1 (Kiểm tra vi phạm số dư điểm khi đổi)
 -- KỲ VỌNG: Lỗi "Hội viên [CGV-MB-001] hiện chỉ có 120 điểm, không đủ để đổi 500 điểm!"
--- INSERT INTO "point_transaction" ("membership_id", "type", "points", "balance_after")
--- VALUES ('e160df42-0761-43ec-b95f-5aa88c4fa33d', 'redeem', 500, 0);
+DO $$
+BEGIN
+    INSERT INTO "point_transaction" ("membership_id", "type", "points", "balance_after")
+    VALUES ('e160df42-0761-43ec-b95f-5aa88c4fa33d', 'redeem', 500, 0);
+    RAISE EXCEPTION 'FAIL 2.1: lẽ ra phải bị chặn (đổi quá số dư)';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'FAIL 2.1%' THEN RAISE; END IF;
+    RAISE NOTICE '[PASS 2.1] Bị chặn đúng: %', SQLERRM;
+END;
+$$;
 
 -- Case 2.2: Test Trigger 2.2.2 (Tự động cập nhật thuộc tính dẫn xuất & thăng hạng VIP)
 -- Cộng 900 điểm -> Tổng tích lũy thành 120 + 900 = 1020 (Đạt mốc >= 1000 để lên hạng VIP)

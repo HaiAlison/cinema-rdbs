@@ -29,3 +29,58 @@ VALUES
     ('94cd2f44-ce6f-4b75-aeea-ee764f8ea02e', 'b19aa084-b81c-4a52-b98d-4a77170ba2a3', 'CGV-MB-004', 'standard', 0, 0, '2027-12-31', true),
     ('ca35cb21-2566-4313-a75c-bae80c719a61', '696845eb-cd86-4a5b-95f0-ecb63ec39e79', 'CGV-MB-005', 'standard', 50, 50, '2027-12-31', true)
 ON CONFLICT ("id") DO NOTHING;
+
+-- 3. Insert dữ liệu mẫu cho POINT_TRANSACTION (lịch sử tích / đổi điểm)
+-- cgv_points, total_points_earned, tier của MEMBERSHIP là thuộc tính DẪN XUẤT (Mục 2.2.2):
+-- không gõ tay mà để trigger trg_update_membership_derived_attributes tính lại từ
+-- từng giao dịch theo đúng thứ tự thời gian (trigger cũng tự ghi balance_after).
+-- Chạy lại được nhiều lần: chỉ nạp cho thẻ CHƯA có giao dịch nào; trước khi nạp thì
+-- đưa thẻ về 0 điểm / standard để kết quả cuối đúng như bảng dưới:
+--   CGV-MB-001: earn 120                           -> 120 điểm,  tích lũy 120,  standard
+--   CGV-MB-002: earn 1000, earn 450, redeem 600    -> 850 điểm,  tích lũy 1450, vip
+--   CGV-MB-003: earn 2000, earn 1600, redeem 1200  -> 2400 điểm, tích lũy 3600, vvip
+--   CGV-MB-005: earn 80, expire 30                 -> 50 điểm,   tích lũy 80,   standard
+--   (CGV-MB-004 là thẻ mới, chưa có giao dịch -> 0 điểm)
+DO $$
+DECLARE
+    v_tx RECORD;
+BEGIN
+    CREATE TEMP TABLE tmp_seed_point_tx (
+        ord           INT,
+        membership_id UUID,
+        type          public.point_transaction_type_enum,
+        points        INT,
+        reference_id  VARCHAR,
+        note          TEXT,
+        created_at    TIMESTAMPTZ
+    ) ON COMMIT DROP;
+
+    INSERT INTO tmp_seed_point_tx VALUES
+        (1, 'e160df42-0761-43ec-b95f-5aa88c4fa33d', 'earn',   120,  'BK-SEED-001', 'Tích điểm đơn vé tháng 01/2026',    '2026-01-10 19:30+07'),
+        (2, 'c8392c8d-d46c-45ca-99be-fb7abaa18437', 'earn',   1000, 'BK-SEED-002', 'Tích điểm đơn vé nhóm 10 người',    '2026-02-14 20:00+07'),
+        (3, 'c8392c8d-d46c-45ca-99be-fb7abaa18437', 'earn',   450,  'BK-SEED-003', 'Tích điểm đơn vé kèm combo',        '2026-04-02 18:15+07'),
+        (4, 'c8392c8d-d46c-45ca-99be-fb7abaa18437', 'redeem', 600,  'BK-SEED-004', 'Đổi điểm lấy 2 vé 2D miễn phí',     '2026-06-20 21:00+07'),
+        (5, 'bf4027e7-3d3a-476b-831c-5a9fcb003682', 'earn',   2000, 'BK-SEED-005', 'Tích điểm thuê trọn phòng IMAX',    '2026-03-08 09:00+07'),
+        (6, 'bf4027e7-3d3a-476b-831c-5a9fcb003682', 'earn',   1600, 'BK-SEED-006', 'Tích điểm đơn vé Sweetbox',         '2026-05-01 19:45+07'),
+        (7, 'bf4027e7-3d3a-476b-831c-5a9fcb003682', 'redeem', 1200, 'BK-SEED-007', 'Đổi điểm lấy combo bắp nước lớn',   '2026-08-15 20:30+07'),
+        (8, 'ca35cb21-2566-4313-a75c-bae80c719a61', 'earn',   80,   'BK-SEED-008', 'Tích điểm đơn vé học sinh',         '2026-02-01 15:00+07'),
+        (9, 'ca35cb21-2566-4313-a75c-bae80c719a61', 'expire', 30,   NULL,          'Hết hạn điểm tích lũy quá 6 tháng', '2026-08-01 00:00+07');
+
+    -- Bỏ các thẻ đã có lịch sử giao dịch (đã nạp trước đó hoặc đã phát sinh thật)
+    DELETE FROM tmp_seed_point_tx t
+    WHERE EXISTS (SELECT 1 FROM public.point_transaction pt WHERE pt.membership_id = t.membership_id)
+       OR NOT EXISTS (SELECT 1 FROM public.membership m WHERE m.id = t.membership_id);
+
+    UPDATE public.membership m
+    SET cgv_points = 0, total_points_earned = 0, tier = 'standard'
+    WHERE m.id IN (SELECT membership_id FROM tmp_seed_point_tx);
+
+    FOR v_tx IN SELECT * FROM tmp_seed_point_tx ORDER BY ord LOOP
+        -- balance_after = 0 chỉ là giá trị tạm, trigger BEFORE INSERT sẽ ghi đè
+        INSERT INTO public.point_transaction
+            (membership_id, type, points, balance_after, reference_id, note, created_at)
+        VALUES
+            (v_tx.membership_id, v_tx.type, v_tx.points, 0, v_tx.reference_id, v_tx.note, v_tx.created_at);
+    END LOOP;
+END;
+$$;

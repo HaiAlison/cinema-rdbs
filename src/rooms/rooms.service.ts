@@ -145,7 +145,8 @@ export class RoomsService {
       const offset = query.offset && query.offset >= 1 ? query.offset : DEFAULT_PAGE_NUMBER;
       const limit = query.limit && query.limit >= 1 ? query.limit : DEFAULT_LIMIT_NUMBER;
       const skip = (offset - 1) * limit;
-      const filterParams = [cinemaId, roomType];
+      const search = query.search?.trim() || null;
+      const filterParams = [cinemaId, roomType, search];
 
       const whereClause = `
         FROM public.room r
@@ -154,6 +155,13 @@ export class RoomsService {
           AND c.deleted_at IS NULL
           AND ($1::uuid IS NULL OR r.cinema_id = $1::uuid)
           AND (NULLIF(trim($2::varchar), '') IS NULL OR r.room_type::TEXT = lower(trim($2::varchar)))
+          AND (
+            public.fn_search_pattern($3::text) IS NULL
+            OR public.fn_search_norm(r.name) LIKE public.fn_search_pattern($3::text)
+            OR public.fn_search_norm(c.name) LIKE public.fn_search_pattern($3::text)
+            OR public.fn_search_norm(c.city) LIKE public.fn_search_pattern($3::text)
+            OR r.room_type::TEXT LIKE public.fn_search_pattern($3::text)
+          )
       `;
 
       const [results, countRows] = await Promise.all([
@@ -171,7 +179,7 @@ export class RoomsService {
             r.updated_at
           ${whereClause}
           ORDER BY c.name ASC, r.name ASC
-          LIMIT $3 OFFSET $4
+          LIMIT $4 OFFSET $5
           `,
           [...filterParams, limit, skip],
         ),

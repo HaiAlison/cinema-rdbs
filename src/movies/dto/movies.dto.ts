@@ -4,7 +4,10 @@ import { IsArray, IsBoolean, IsDate, IsNotEmpty, IsNumber, IsOptional, IsString 
 
 
 export class ListMoviesDto extends CommonDto {
-
+    @ApiPropertyOptional({ description: 'Tìm theo tên phim / đạo diễn, không phân biệt dấu' })
+    @IsOptional()
+    @IsString()
+    search?: string;
 }
 
 export class CreateMovieDto {

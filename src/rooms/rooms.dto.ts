@@ -54,6 +54,12 @@ export const EERD_SEAT_TYPE_CODES = [
 // ==================== ROOM DTOs ====================
 
 export class ListRoomsQueryDto {
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  search?: string;
+
   @ApiPropertyOptional({ description: 'Lọc theo UUID cụm rạp' })
   @IsOptional()
   @Transform(toOptionalString)

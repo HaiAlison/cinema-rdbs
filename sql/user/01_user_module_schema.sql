@@ -11,6 +11,35 @@ SET client_encoding = 'UTF8';
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 -- =============================================================================
+-- 0. HAM TIM KIEM DUNG CHUNG (cac module sau dung cho o tim kiem)
+-- fn_search_norm   : bo dau tieng Viet + chu thuong ("Hành Tinh" -> "hanh tinh"),
+--                    de tim kiem khong phan biet dau / hoa thuong.
+-- fn_search_pattern: mau LIKE '%...%' tu tu khoa nguoi dung (NULL khi rong),
+--                    da escape % _ \ de tim dung ky tu (vd: ma "BK_01").
+-- Dat o file schema dau tien vi sp_search_showtimes (LANGUAGE sql) can ham ton tai luc tao.
+-- =============================================================================
+CREATE OR REPLACE FUNCTION public.fn_search_norm(p_text TEXT)
+RETURNS TEXT
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT lower(translate(
+        normalize(COALESCE(p_text, ''), NFC),
+        'àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ',
+        'aaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyydAAAAAAAAAAAAAAAAAEEEEEEEEEEEIIIIIOOOOOOOOOOOOOOOOOUUUUUUUUUUUYYYYYD'
+    ));
+$$;
+
+CREATE OR REPLACE FUNCTION public.fn_search_pattern(p_keyword TEXT)
+RETURNS TEXT
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT CASE
+        WHEN p_keyword IS NULL OR btrim(p_keyword) = '' THEN NULL
+        ELSE '%' || replace(replace(replace(
+                 public.fn_search_norm(btrim(p_keyword)),
+                 '\', '\\'), '%', '\%'), '_', '\_') || '%'
+    END;
+$$;
+
+-- =============================================================================
 -- 1. KHỞI TẠO CÁC KIỂU ENUM (ĐỒNG BỘ VỚI TYPEORM ENTITIES)
 -- =============================================================================
 

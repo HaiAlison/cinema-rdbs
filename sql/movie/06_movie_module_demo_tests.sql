@@ -66,7 +66,7 @@ BEGIN
     -- 1.4 Negative tests cho Muc 2.1
     v_failed := FALSE;
     BEGIN
-        CALL public.sp_insert_movie('A', 'Mo ta du dai hon 10 ky tu', 120, 'P', DATE '2026-10-01');
+        CALL public.sp_insert_movie('A', 'Mo ta du dai hon 10 ky tu', 120, 'P', DATE '2026-10-01', p_new_id => v_new_id);
     EXCEPTION WHEN OTHERS THEN
         v_failed := TRUE;
         RAISE NOTICE '[PASS 1.4a] Bat loi ten ngan: %', SQLERRM;
@@ -75,7 +75,7 @@ BEGIN
 
     v_failed := FALSE;
     BEGIN
-        CALL public.sp_insert_movie('Phim Sai Thoi Luong', 'Mo ta du dai hon 10 ky tu', 5, 'P', DATE '2026-10-01');
+        CALL public.sp_insert_movie('Phim Sai Thoi Luong', 'Mo ta du dai hon 10 ky tu', 5, 'P', DATE '2026-10-01', p_new_id => v_new_id);
     EXCEPTION WHEN OTHERS THEN
         v_failed := TRUE;
         RAISE NOTICE '[PASS 1.4b] Bat loi thoi luong: %', SQLERRM;
@@ -84,7 +84,7 @@ BEGIN
 
     v_failed := FALSE;
     BEGIN
-        CALL public.sp_insert_movie('Phim Sai Nhan', 'Mo ta du dai hon 10 ky tu', 120, 'R21', DATE '2026-10-01');
+        CALL public.sp_insert_movie('Phim Sai Nhan', 'Mo ta du dai hon 10 ky tu', 120, 'R21', DATE '2026-10-01', p_new_id => v_new_id);
     EXCEPTION WHEN OTHERS THEN
         v_failed := TRUE;
         RAISE NOTICE '[PASS 1.4c] Bat loi nhan tuoi: %', SQLERRM;
@@ -99,6 +99,72 @@ BEGIN
         RAISE NOTICE '[PASS 1.4d] Bat loi xoa UUID khong ton tai: %', SQLERRM;
     END;
     IF NOT v_failed THEN RAISE EXCEPTION 'FAIL 1.4d: Khong chan xoa UUID khong ton tai'; END IF;
+END;
+$$;
+
+
+-- 1.5 sp_update_movie dong bo dinh dang chieu (p_format_ids); chay trong subblock roi rollback
+DO $$
+DECLARE
+    c_2d     CONSTANT UUID := '21111111-1111-4111-8111-111111111101';
+    c_3d     CONSTANT UUID := '21111111-1111-4111-8111-111111111102';
+    c_imax   CONSTANT UUID := '21111111-1111-4111-8111-111111111103';
+    c_dune   CONSTANT UUID := '22222222-2222-4222-8222-222222222201';
+    v_id     UUID;
+    v_fmts   UUID[];
+    v_failed BOOLEAN;
+BEGIN
+    BEGIN
+        CALL public.sp_insert_movie(
+            'Format Sync Test', 'Phim kiem thu dong bo dinh dang chieu.', 50, 'P',
+            DATE '2026-11-01', NULL, 'now_showing',
+            p_format_ids => ARRAY[c_2d], p_new_id => v_id
+        );
+
+        -- a) Tang thoi luong 50 -> 120 va them IMAX trong cung mot lan goi
+        --    (IMAX phu thu >= 50.000 chi hop le khi thoi luong moi >= 60)
+        CALL public.sp_update_movie(v_id, p_duration_minutes => 120, p_format_ids => ARRAY[c_2d, c_imax]);
+        SELECT array_agg(format_id ORDER BY format_id) INTO v_fmts FROM public.movie_format WHERE movie_id = v_id;
+        ASSERT v_fmts = ARRAY[c_2d, c_imax], 'a) phai co 2D + IMAX';
+        ASSERT (SELECT total_formats FROM public.movie WHERE id = v_id) = 2, 'a) total_formats phai = 2';
+        RAISE NOTICE '[PASS 1.5a] Them IMAX cung luc tang thoi luong';
+
+        -- b) Thay toan bo bang 3D
+        CALL public.sp_update_movie(v_id, p_format_ids => ARRAY[c_3d]);
+        SELECT array_agg(format_id) INTO v_fmts FROM public.movie_format WHERE movie_id = v_id;
+        ASSERT v_fmts = ARRAY[c_3d], 'b) chi con 3D';
+        RAISE NOTICE '[PASS 1.5b] Thay dinh dang 2D + IMAX -> 3D';
+
+        -- c) p_format_ids NULL giu nguyen
+        CALL public.sp_update_movie(v_id, p_title => 'Format Sync Test 2');
+        SELECT array_agg(format_id) INTO v_fmts FROM public.movie_format WHERE movie_id = v_id;
+        ASSERT v_fmts = ARRAY[c_3d], 'c) NULL phai giu nguyen dinh dang';
+        RAISE NOTICE '[PASS 1.5c] p_format_ids NULL giu nguyen dinh dang';
+
+        -- d) Mang rong bi chan
+        v_failed := FALSE;
+        BEGIN
+            CALL public.sp_update_movie(v_id, p_format_ids => ARRAY[]::UUID[]);
+        EXCEPTION WHEN OTHERS THEN
+            v_failed := TRUE;
+            RAISE NOTICE '[PASS 1.5d] Chan mang dinh dang rong: %', SQLERRM;
+        END;
+        IF NOT v_failed THEN RAISE EXCEPTION 'FAIL 1.5d: Khong chan mang dinh dang rong'; END IF;
+
+        -- e) Go 2D khoi Dune 2 trong khi con suat chieu chua dien ra dung 2D bi chan
+        v_failed := FALSE;
+        BEGIN
+            CALL public.sp_update_movie(c_dune, p_format_ids => ARRAY[c_imax]);
+        EXCEPTION WHEN OTHERS THEN
+            v_failed := TRUE;
+            RAISE NOTICE '[PASS 1.5e] Chan go dinh dang dang co suat chieu: %', SQLERRM;
+        END;
+        IF NOT v_failed THEN RAISE EXCEPTION 'FAIL 1.5e: Khong chan go dinh dang dang co suat chieu'; END IF;
+
+        RAISE EXCEPTION 'ROLLBACK_FORMAT_SYNC';
+    EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM <> 'ROLLBACK_FORMAT_SYNC' THEN RAISE; END IF;
+    END;
 END;
 $$;
 

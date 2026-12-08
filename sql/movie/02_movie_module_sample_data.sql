@@ -10,12 +10,12 @@ SET client_encoding = 'UTF8';
 -- 1. Bang FORMAT (6 dinh dang chieu)
 INSERT INTO public.format (id, format_name, description, surcharge, is_active)
 VALUES
-    ('21111111-1111-4111-8111-111111111101', '2D Digital',  'Dinh dang chieu 2D tieu chuan', 0.00, TRUE),
-    ('21111111-1111-4111-8111-111111111102', '3D Digital',  'Dinh dang chieu 3D su dung kinh phan cuc', 30000.00, TRUE),
-    ('21111111-1111-4111-8111-111111111103', 'IMAX Laser',  'Man hinh cong sieu lon cung am thanh vom IMAX', 55000.00, TRUE),
-    ('21111111-1111-4111-8111-111111111104', '4DX Motion',  'Ghe chuyen dong ket hop hieu ung moi truong 4D', 70000.00, TRUE),
-    ('21111111-1111-4111-8111-111111111105', 'ScreenX 270', 'Man hinh mo rong 270 do bao quanh phong chieu', 40000.00, TRUE),
-    ('21111111-1111-4111-8111-111111111106', '35mm Film',   'Dinh dang phim nhua cu da ngung ap dung', 20000.00, FALSE)
+    ('21111111-1111-4111-8111-111111111101', '2D Digital',  'Định dạng chiếu 2D tiêu chuẩn', 0.00, TRUE),
+    ('21111111-1111-4111-8111-111111111102', '3D Digital',  'Định dạng chiếu 3D sử dụng kính phân cực', 30000.00, TRUE),
+    ('21111111-1111-4111-8111-111111111103', 'IMAX Laser',  'Màn hình cong siêu lớn cùng âm thanh vòm IMAX', 55000.00, TRUE),
+    ('21111111-1111-4111-8111-111111111104', '4DX Motion',  'Ghế chuyển động kết hợp hiệu ứng môi trường 4D', 70000.00, TRUE),
+    ('21111111-1111-4111-8111-111111111105', 'ScreenX 270', 'Màn hình mở rộng 270 độ bao quanh phòng chiếu', 40000.00, TRUE),
+    ('21111111-1111-4111-8111-111111111106', '35mm Film',   'Định dạng phim nhựa cũ đã ngừng áp dụng', 20000.00, FALSE)
 ON CONFLICT (id) DO NOTHING;
 
 -- 2. Bang MOVIE (6 phim thuc te)
@@ -26,8 +26,8 @@ INSERT INTO public.movie (
 VALUES
     (
         '22222222-2222-4222-8222-222222222201',
-        'Dune: Hanh Tinh Cat - Phan 2',
-        'Paul Atreides hop nhat voi nguoi Fremen tren hanh trinh tra thu nhung ke huy diet gia toc minh.',
+        'Dune: Hành Tinh Cát - Phần 2',
+        'Paul Atreides hợp nhất với người Fremen trên hành trình trả thù những kẻ hủy diệt gia tộc mình.',
         166, 'T16', 'en', 'Denis Villeneuve',
         'https://www.cgv.vn/media/catalog/dune2.jpg',
         'https://www.youtube.com/watch?v=Way9Dexny3w',
@@ -35,8 +35,8 @@ VALUES
     ),
     (
         '22222222-2222-4222-8222-222222222202',
-        'Conan Movie 27: Ngoi Sao 5 Canh 1 Trieu Do',
-        'Kaito Kid gui thu tuyen chien tai Hakodate va vuong vao bi an thanh kiem co cua nha Hijikata.',
+        'Conan Movie 27: Ngôi Sao 5 Cánh 1 Triệu Đô',
+        'Kaito Kid gửi thư tuyên chiến tại Hakodate và vướng vào bí ẩn thanh kiếm cổ của nhà Hijikata.',
         111, 'K', 'ja', 'Chika Nagaoka',
         'https://www.cgv.vn/media/catalog/conan27.jpg',
         'https://www.youtube.com/watch?v=conan27',
@@ -45,16 +45,16 @@ VALUES
     (
         '22222222-2222-4222-8222-222222222203',
         'Mai',
-        'Cau chuyen tinh yeu nhieu trac tro giua Mai va Duong giua long Sai Gon nhieu dinh kien.',
-        131, 'T18', 'vi', 'Tran Thanh',
+        'Câu chuyện tình yêu nhiều trắc trở giữa Mai và Dương giữa lòng Sài Gòn nhiều định kiến.',
+        131, 'T18', 'vi', 'Trấn Thành',
         'https://www.cgv.vn/media/catalog/mai.jpg',
         'https://www.youtube.com/watch?v=mai_trailer',
         'now_showing', DATE '2026-02-10', DATE '2026-12-31'
     ),
     (
         '22222222-2222-4222-8222-222222222204',
-        'Inside Out 2: Nhung Manh Ghep Cam Xuc 2',
-        'Riley buoc vao tuoi day thi va trung tam cam xuc don chao them Lo Au cung nhieu cam xuc moi.',
+        'Inside Out 2: Những Mảnh Ghép Cảm Xúc 2',
+        'Riley bước vào tuổi dậy thì và trung tâm cảm xúc đón chào thêm Lo Âu cùng nhiều cảm xúc mới.',
         96, 'P', 'en', 'Kelsey Mann',
         'https://www.cgv.vn/media/catalog/insideout2.jpg',
         'https://www.youtube.com/watch?v=LEjhY15eCx0',
@@ -62,8 +62,8 @@ VALUES
     ),
     (
         '22222222-2222-4222-8222-222222222205',
-        'Exhuma: Quat Mo Trung Ma',
-        'Nhom phap su va thay phong thuy Han Quoc mo khoa ngoi mo co bi nguyen rua cua mot gia toc giau co.',
+        'Exhuma: Quật Mộ Trùng Ma',
+        'Nhóm pháp sư và thầy phong thủy Hàn Quốc mở khóa ngôi mộ cổ bị nguyền rủa của một gia tộc giàu có.',
         134, 'T16', 'ko', 'Jang Jae-hyun',
         'https://www.cgv.vn/media/catalog/exhuma.jpg',
         'https://www.youtube.com/watch?v=exhuma_trailer',
@@ -71,9 +71,9 @@ VALUES
     ),
     (
         '22222222-2222-4222-8222-222222222206',
-        'Phim Ngan Doc Lap: Sai Gon Mua',
-        'Phim ngan nghe thuat ke ve mot buoi chieu mua tai quan 10 TP.HCM.',
-        35, 'P', 'vi', 'Nguyen Minh Khoi',
+        'Phim Ngắn Độc Lập: Sài Gòn Mưa',
+        'Phim ngắn nghệ thuật kể về một buổi chiều mưa tại quận 10 TP.HCM.',
+        35, 'P', 'vi', 'Nguyễn Minh Khôi',
         'https://www.cgv.vn/media/catalog/sgmua.jpg',
         'https://www.youtube.com/watch?v=sgmua',
         'coming_soon', DATE '2026-12-20', DATE '2027-01-31'
@@ -106,18 +106,18 @@ ON CONFLICT (movie_id, format_id) DO NOTHING;
 -- 4. Bang MOVIE_GENRE (12 dong)
 INSERT INTO public.movie_genre (movie_id, genre)
 VALUES
-    ('22222222-2222-4222-8222-222222222201', 'Khoa hoc vien tuong'),
-    ('22222222-2222-4222-8222-222222222201', 'Hanh dong'),
-    ('22222222-2222-4222-8222-222222222201', 'Phieu luu'),
-    ('22222222-2222-4222-8222-222222222202', 'Hoat hinh'),
-    ('22222222-2222-4222-8222-222222222202', 'Trinh tham'),
-    ('22222222-2222-4222-8222-222222222203', 'Tam ly'),
-    ('22222222-2222-4222-8222-222222222203', 'Tinh cam'),
-    ('22222222-2222-4222-8222-222222222204', 'Hoat hinh'),
-    ('22222222-2222-4222-8222-222222222204', 'Gia dinh'),
-    ('22222222-2222-4222-8222-222222222205', 'Kinh di'),
-    ('22222222-2222-4222-8222-222222222205', 'Bi an'),
-    ('22222222-2222-4222-8222-222222222206', 'Nghe thuat')
+    ('22222222-2222-4222-8222-222222222201', 'Khoa học viễn tưởng'),
+    ('22222222-2222-4222-8222-222222222201', 'Hành động'),
+    ('22222222-2222-4222-8222-222222222201', 'Phiêu lưu'),
+    ('22222222-2222-4222-8222-222222222202', 'Hoạt hình'),
+    ('22222222-2222-4222-8222-222222222202', 'Trinh thám'),
+    ('22222222-2222-4222-8222-222222222203', 'Tâm lý'),
+    ('22222222-2222-4222-8222-222222222203', 'Tình cảm'),
+    ('22222222-2222-4222-8222-222222222204', 'Hoạt hình'),
+    ('22222222-2222-4222-8222-222222222204', 'Gia đình'),
+    ('22222222-2222-4222-8222-222222222205', 'Kinh dị'),
+    ('22222222-2222-4222-8222-222222222205', 'Bí ẩn'),
+    ('22222222-2222-4222-8222-222222222206', 'Nghệ thuật')
 ON CONFLICT (movie_id, genre) DO NOTHING;
 
 -- 5. Bang MOVIE_ACTOR (12 dong)
@@ -127,14 +127,14 @@ VALUES
     ('22222222-2222-4222-8222-222222222201', 'Zendaya'),
     ('22222222-2222-4222-8222-222222222202', 'Minami Takayama'),
     ('22222222-2222-4222-8222-222222222202', 'Wakana Yamazaki'),
-    ('22222222-2222-4222-8222-222222222203', 'Phuong Anh Dao'),
-    ('22222222-2222-4222-8222-222222222203', 'Tuan Tran'),
+    ('22222222-2222-4222-8222-222222222203', 'Phương Anh Đào'),
+    ('22222222-2222-4222-8222-222222222203', 'Tuấn Trần'),
     ('22222222-2222-4222-8222-222222222204', 'Amy Poehler'),
     ('22222222-2222-4222-8222-222222222204', 'Maya Hawke'),
     ('22222222-2222-4222-8222-222222222205', 'Choi Min-sik'),
     ('22222222-2222-4222-8222-222222222205', 'Kim Go-eun'),
-    ('22222222-2222-4222-8222-222222222206', 'Le Thanh Tu'),
-    ('22222222-2222-4222-8222-222222222206', 'Tran Gia Huy')
+    ('22222222-2222-4222-8222-222222222206', 'Lê Thanh Tú'),
+    ('22222222-2222-4222-8222-222222222206', 'Trần Gia Huy')
 ON CONFLICT (movie_id, actor) DO NOTHING;
 
 -- 6. Bang MOVIE_IMAGE (8 dong)

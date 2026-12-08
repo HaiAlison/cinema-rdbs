@@ -1,5 +1,5 @@
-import { Controller, Get } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Controller, Get, Query } from '@nestjs/common';
+import { ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Public } from '../auth/decorators/public.decorator';
 import { CombosService } from './combos.service';
 
@@ -11,7 +11,12 @@ export class CombosController {
   @Public()
   @Get()
   @ApiOperation({ summary: 'Danh sách combo bắp nước đang bán (dùng cho luồng đặt vé)' })
-  list() {
-    return this.combosService.listActiveCombos();
+  @ApiQuery({
+    name: 'search',
+    required: false,
+    description: 'Tên / mô tả combo, không phân biệt dấu',
+  })
+  list(@Query('search') search?: string) {
+    return this.combosService.listActiveCombos(search);
   }
 }

@@ -3,7 +3,6 @@ import { IsDateString, IsOptional, IsString } from 'class-validator';
 import { AsIntDefaultValue } from './common.decorator';
 import { DEFAULT_LIMIT_NUMBER, DEFAULT_PAGE_NUMBER } from './constant';
 import { Expose, Transform } from 'class-transformer';
-import { removeUnicode } from './handle';
 
 export class CommonDto {
   @ApiPropertyOptional({ default: DEFAULT_PAGE_NUMBER })
@@ -20,7 +19,8 @@ export class CommonDto {
   @IsString()
   @IsOptional()
   @Expose()
-  @Transform(({ value }) => value && '%' + removeUnicode(value).trim() + '%')
+  // Giu nguyen tu khoa (chi trim); SQL tu bo dau / chu hoa qua public.fn_search_pattern.
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() || undefined : value))
   search_string?: string;
 }
 

@@ -1237,10 +1237,8 @@ BEGIN
         RAISE EXCEPTION 'Tham số lọc không hợp lệ: Chiều sắp xếp "%" chỉ chấp nhận ASC hoặc DESC!', p_sort_dir;
     END IF;
 
-    v_search_pattern := CASE
-        WHEN p_search IS NOT NULL AND length(trim(p_search)) > 0 THEN '%' || lower(trim(p_search)) || '%'
-        ELSE NULL
-    END;
+    -- Khong phan biet dau / hoa thuong (fn_search_norm o module user)
+    v_search_pattern := public.fn_search_pattern(p_search);
 
     OPEN p_refcursor FOR
         SELECT
@@ -1286,11 +1284,12 @@ BEGIN
           AND (p_status_filter IS NULL OR length(trim(p_status_filter)) = 0 OR b.status::TEXT = lower(trim(p_status_filter)))
           AND (
               v_search_pattern IS NULL
-              OR lower(b.booking_code) LIKE v_search_pattern
-              OR lower(u.name) LIKE v_search_pattern
-              OR lower(u.phone) LIKE v_search_pattern
-              OR lower(m.title) LIKE v_search_pattern
-              OR lower(c.name) LIKE v_search_pattern
+              OR public.fn_search_norm(b.booking_code) LIKE v_search_pattern
+              OR public.fn_search_norm(u.name) LIKE v_search_pattern
+              OR public.fn_search_norm(u.email) LIKE v_search_pattern
+              OR public.fn_search_norm(u.phone) LIKE v_search_pattern
+              OR public.fn_search_norm(m.title) LIKE v_search_pattern
+              OR public.fn_search_norm(c.name) LIKE v_search_pattern
           )
         ORDER BY
             CASE WHEN v_sort_col = 'final_amount' AND v_sort_order = 'ASC'  THEN b.final_amount END ASC,

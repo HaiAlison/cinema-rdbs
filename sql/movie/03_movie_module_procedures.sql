@@ -168,6 +168,10 @@ $$;
 --   + Truyen NULL : giu nguyen gia tri hien tai
 --   + Truyen ''   : xoa trang ve NULL (director, poster_url, trailer_url)
 --   + p_clear_end_date = TRUE : xoa end_date ve NULL
+--   + p_format_ids NULL : giu nguyen dinh dang chieu; mang (>= 1 phan tu) : dong bo movie_format
+--     theo mang (go dinh dang khong con trong mang, them dinh dang moi). Thu tu: go -> cap nhat
+--     phim -> them, de trigger thoi luong / dinh dang cao cap kiem tra tren trang thai cuoi.
+--     Go dinh dang dang co suat chieu chua dien ra bi trg_movie_format_in_use chan.
 DROP PROCEDURE IF EXISTS public.sp_update_movie;
 CREATE OR REPLACE PROCEDURE public.sp_update_movie(
     p_movie_id          UUID,
@@ -182,11 +186,13 @@ CREATE OR REPLACE PROCEDURE public.sp_update_movie(
     p_original_language VARCHAR DEFAULT NULL,
     p_director          VARCHAR DEFAULT NULL,
     p_poster_url        VARCHAR DEFAULT NULL,
-    p_trailer_url       VARCHAR DEFAULT NULL
+    p_trailer_url       VARCHAR DEFAULT NULL,
+    p_format_ids        UUID[]  DEFAULT NULL
 )
 LANGUAGE plpgsql
 AS $$
 DECLARE
+    v_fmt_id      UUID;
     v_old_movie   RECORD;
     v_final_title VARCHAR;
     v_final_rel   DATE;
@@ -271,6 +277,16 @@ BEGIN
         RAISE EXCEPTION 'Đường dẫn poster "%" không hợp lệ.', p_poster_url;
     END IF;
 
+    IF p_format_ids IS NOT NULL THEN
+        IF cardinality(p_format_ids) = 0 OR array_position(p_format_ids, NULL) IS NOT NULL THEN
+            RAISE EXCEPTION 'Phim phải có ít nhất một định dạng chiếu hợp lệ.';
+        END IF;
+
+        DELETE FROM public.movie_format
+        WHERE movie_id = p_movie_id
+          AND format_id <> ALL (p_format_ids);
+    END IF;
+
     UPDATE public.movie
     SET title             = v_final_title,
         description       = COALESCE(trim(p_description), description),
@@ -297,6 +313,15 @@ BEGIN
                             END,
         updated_at        = now()
     WHERE id = p_movie_id;
+
+    -- trg_validate_movie_format kiem tra ton tai / is_active / thoi luong cho dinh dang moi.
+    IF p_format_ids IS NOT NULL THEN
+        FOREACH v_fmt_id IN ARRAY p_format_ids LOOP
+            INSERT INTO public.movie_format (movie_id, format_id)
+            VALUES (p_movie_id, v_fmt_id)
+            ON CONFLICT (movie_id, format_id) DO NOTHING;
+        END LOOP;
+    END IF;
 END;
 $$;
 

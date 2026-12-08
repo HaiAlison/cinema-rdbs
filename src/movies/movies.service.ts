@@ -54,6 +54,14 @@ export class MoviesService {
 
   async listMovies(dto: ListMoviesDto) {
     const qb = this.movieRepository.createQueryBuilder('m');
+    const keyword = dto.search?.trim();
+    if (keyword) {
+      qb.where(
+        `(public.fn_search_norm(m.title) LIKE public.fn_search_pattern(:keyword)
+          OR public.fn_search_norm(m.director) LIKE public.fn_search_pattern(:keyword))`,
+        { keyword },
+      );
+    }
     return pagination<MovieEntity>(qb, dto);
   }
 
@@ -135,7 +143,7 @@ export class MoviesService {
       await this.movieRepository.query(
         `CALL public.sp_update_movie(
           $1::UUID, $2, $3, $4, $5, $6::DATE, $7::DATE, $8::BOOLEAN,
-          $9, $10, $11, $12, $13
+          $9, $10, $11, $12, $13, $14::UUID[]
         )`,
         [
           id,
@@ -151,6 +159,7 @@ export class MoviesService {
           dto.director ?? null,
           dto.poster_url ?? null,
           dto.trailer_url ?? null,
+          dto.format_ids ?? null,
         ],
       );
       return { message: `Cập nhật phim ${id} thành công qua Stored Procedure` };

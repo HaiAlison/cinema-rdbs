@@ -315,7 +315,7 @@ $$;
 DROP FUNCTION IF EXISTS sp_search_showtimes(TEXT, UUID, UUID, TIMESTAMPTZ, TIMESTAMPTZ, TEXT, NUMERIC);
 
 CREATE OR REPLACE FUNCTION sp_search_showtimes(
-    p_keyword   TEXT        DEFAULT NULL,   -- tên phim hoặc tên rạp
+    p_keyword   TEXT        DEFAULT NULL,   -- tên phim / rạp / phòng / định dạng, không phân biệt dấu
     p_cinema_id UUID        DEFAULT NULL,
     p_room_id   UUID        DEFAULT NULL,
     p_from      TIMESTAMPTZ DEFAULT NULL,
@@ -339,7 +339,11 @@ LANGUAGE sql STABLE AS $$
     JOIN cinema c ON c.id = r.cinema_id
     WHERE s.deleted_at IS NULL AND m.deleted_at IS NULL
       AND r.deleted_at IS NULL AND c.deleted_at IS NULL
-      AND (p_keyword   IS NULL OR m.title ILIKE '%' || p_keyword || '%' OR c.name ILIKE '%' || p_keyword || '%')
+      AND (public.fn_search_pattern(p_keyword) IS NULL
+           OR public.fn_search_norm(m.title)         LIKE public.fn_search_pattern(p_keyword)
+           OR public.fn_search_norm(c.name)          LIKE public.fn_search_pattern(p_keyword)
+           OR public.fn_search_norm(r.name)          LIKE public.fn_search_pattern(p_keyword)
+           OR public.fn_search_norm(f.format_name)   LIKE public.fn_search_pattern(p_keyword))
       AND (p_cinema_id IS NULL OR c.id = p_cinema_id)
       AND (p_room_id   IS NULL OR r.id = p_room_id)
       AND (p_from      IS NULL OR s.start_time >= p_from)

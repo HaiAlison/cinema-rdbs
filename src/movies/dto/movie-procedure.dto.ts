@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayNotEmpty,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -169,6 +170,21 @@ export class UpdateMovieProcedureDto {
   @IsOptional()
   @IsString()
   trailer_url?: string;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      'Bỏ trống: giữ nguyên định dạng. Truyền mảng: đồng bộ movie_format theo mảng (gỡ định dạng đang có suất chiếu chưa diễn ra sẽ bị chặn).',
+    example: [
+      '21111111-1111-4111-8111-111111111101',
+      '21111111-1111-4111-8111-111111111103',
+    ],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayNotEmpty()
+  @IsUUID('4', { each: true })
+  format_ids?: string[];
 }
 
 export class QueryMovieWithFormatsDto {

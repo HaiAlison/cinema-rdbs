@@ -74,9 +74,11 @@ export class UsersService {
     };
 
     if (params.search_string) {
-      const q = arg(params.search_string);
+      // Khong phan biet dau / hoa thuong: "khanh" khop "Hoàng Gia Khánh", email giu nguyen "@", "."
+      const q = `public.fn_search_pattern(${arg(params.search_string)})`;
       where.push(
-        `(LOWER(u.name) LIKE ${q} OR LOWER(u.email) LIKE ${q} OR u.phone LIKE ${q} OR LOWER(u.code) LIKE ${q})`,
+        `(public.fn_search_norm(u.name) LIKE ${q} OR public.fn_search_norm(u.email) LIKE ${q}` +
+          ` OR public.fn_search_norm(u.phone) LIKE ${q} OR public.fn_search_norm(u.code) LIKE ${q})`,
       );
     }
     if (params.role) where.push(`u.role::TEXT = ${arg(params.role)}`);
