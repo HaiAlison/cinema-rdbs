@@ -105,6 +105,61 @@ FROM "membership"
 WHERE id = 'e160df42-0761-43ec-b95f-5aa88c4fa33d';
 
 
+-- Case 2.3: Sổ cái chỉ thêm - UPDATE / DELETE trên point_transaction bị chặn,
+-- điểm và hạng thẻ giữ nguyên. Sửa sai bằng giao dịch 'adjust' thì thẻ tự tính lại.
+DO $$
+DECLARE
+    v_before RECORD;
+    v_after  RECORD;
+BEGIN
+    SELECT cgv_points, total_points_earned, tier INTO v_before
+    FROM "membership" WHERE id = 'e160df42-0761-43ec-b95f-5aa88c4fa33d';
+
+    BEGIN
+        UPDATE "point_transaction" SET points = 1
+        WHERE membership_id = 'e160df42-0761-43ec-b95f-5aa88c4fa33d';
+        RAISE EXCEPTION 'FAIL 2.3a: lẽ ra phải chặn UPDATE point_transaction';
+    EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+        RAISE NOTICE '[PASS 2.3a] Chặn UPDATE: %', SQLERRM;
+    END;
+
+    BEGIN
+        DELETE FROM "point_transaction"
+        WHERE membership_id = 'e160df42-0761-43ec-b95f-5aa88c4fa33d';
+        RAISE EXCEPTION 'FAIL 2.3b: lẽ ra phải chặn DELETE point_transaction';
+    EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+        RAISE NOTICE '[PASS 2.3b] Chặn DELETE: %', SQLERRM;
+    END;
+
+    SELECT cgv_points, total_points_earned, tier INTO v_after
+    FROM "membership" WHERE id = 'e160df42-0761-43ec-b95f-5aa88c4fa33d';
+    IF v_after IS DISTINCT FROM v_before THEN
+        RAISE EXCEPTION 'FAIL 2.3c: thẻ bị thay đổi % -> %', v_before, v_after;
+    END IF;
+    RAISE NOTICE '[PASS 2.3c] Thẻ giữ nguyên: % điểm, tổng tích luỹ %, hạng %',
+        v_after.cgv_points, v_after.total_points_earned, v_after.tier;
+
+    -- Sửa sai đúng cách: thêm giao dịch 'adjust' âm (thử trong subblock rồi hoàn tác).
+    BEGIN
+        INSERT INTO "point_transaction" ("membership_id", "type", "points", "balance_after", "note")
+        VALUES ('e160df42-0761-43ec-b95f-5aa88c4fa33d', 'adjust', -100, 0, 'Thu hồi điểm cộng nhầm');
+        SELECT cgv_points, total_points_earned, tier INTO v_after
+        FROM "membership" WHERE id = 'e160df42-0761-43ec-b95f-5aa88c4fa33d';
+        IF v_after.cgv_points <> v_before.cgv_points - 100 THEN
+            RAISE EXCEPTION 'FAIL 2.3d: adjust -100 nhưng điểm là %', v_after.cgv_points;
+        END IF;
+        RAISE NOTICE '[PASS 2.3d] Adjust -100: % điểm, tổng tích luỹ %, hạng %',
+            v_after.cgv_points, v_after.total_points_earned, v_after.tier;
+        RAISE EXCEPTION 'ROLLBACK_ADJUST';
+    EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM <> 'ROLLBACK_ADJUST' THEN RAISE; END IF;
+    END;
+END;
+$$;
+
+
 -- =============================================================================
 -- 3. TEST MỤC 2.3: QUERY STORED PROCEDURES
 -- =============================================================================

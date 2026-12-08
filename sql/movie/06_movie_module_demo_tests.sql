@@ -102,6 +102,33 @@ BEGIN
 END;
 $$;
 
+-- 1.4e sp_delete_movie bi tu choi: phim con suat chieu open/upcoming/full
+DO $$
+DECLARE
+    v_movie_id UUID;
+    v_failed   BOOLEAN := FALSE;
+BEGIN
+    SELECT st.movie_id INTO v_movie_id
+    FROM public.showtime st
+    WHERE st.deleted_at IS NULL
+      AND st.status::TEXT IN ('open', 'upcoming', 'full')
+    LIMIT 1;
+
+    IF v_movie_id IS NULL THEN
+        RAISE NOTICE '[SKIP 1.4e] Khong co phim nao con suat chieu dang mo ban';
+        RETURN;
+    END IF;
+
+    BEGIN
+        CALL public.sp_delete_movie(v_movie_id);
+    EXCEPTION WHEN OTHERS THEN
+        v_failed := TRUE;
+        RAISE NOTICE '[PASS 1.4e] Bat loi xoa phim con suat chieu: %', SQLERRM;
+    END;
+    IF NOT v_failed THEN RAISE EXCEPTION 'FAIL 1.4e: Khong chan xoa phim con suat chieu dang mo ban'; END IF;
+END;
+$$;
+
 
 -- 1.5 sp_update_movie dong bo dinh dang chieu (p_format_ids); chay trong subblock roi rollback
 DO $$

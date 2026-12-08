@@ -18,7 +18,8 @@
 --
 -- 2. Các thao tác DML có thể vi phạm:
 --    - INSERT trên bảng "point_transaction" (khi thêm giao dịch type = 'redeem')
---    - UPDATE trên bảng "point_transaction" (khi sửa điểm của giao dịch)
+--    - UPDATE/DELETE trên "point_transaction" không cần kiểm tra ở đây: bảng là sổ cái
+--      chỉ thêm, trigger trg_point_transaction_append_only (cuối file) chặn hẳn hai lệnh này.
 -- =============================================================================
 
 CREATE OR REPLACE FUNCTION trg_fn_check_redeem_point_balance()
@@ -56,7 +57,7 @@ $$;
 
 DROP TRIGGER IF EXISTS trg_check_redeem_point_balance ON "point_transaction";
 CREATE TRIGGER trg_check_redeem_point_balance
-BEFORE INSERT OR UPDATE ON "point_transaction"
+BEFORE INSERT ON "point_transaction"
 FOR EACH ROW
 EXECUTE FUNCTION trg_fn_check_redeem_point_balance();
 
@@ -76,7 +77,14 @@ EXECUTE FUNCTION trg_fn_check_redeem_point_balance();
 --         + Còn lại -> STANDARD
 --
 -- 2. Các thao tác DML tác động làm thay đổi thuộc tính:
---    - INSERT một giao dịch mới vào bảng "point_transaction".
+--    - INSERT một giao dịch mới vào bảng "point_transaction": trigger bên dưới tính lại.
+--    - UPDATE / DELETE một dòng "point_transaction": cũng sẽ làm sai số dư và hạng thẻ,
+--      nên bị CẤM bởi trigger trg_point_transaction_append_only (cuối file).
+--      Lịch sử điểm là sổ cái chỉ thêm (append-only), giống sổ tiết kiệm: muốn sửa sai
+--      thì thêm một giao dịch 'adjust' (hoặc 'refund'), không sửa hay xoá dòng cũ.
+--      Nhờ vậy INSERT là thao tác DML duy nhất làm thay đổi các thuộc tính dẫn xuất.
+--    - TRUNCATE không qua trigger theo dòng; chỉ dùng khi dọn toàn bộ dữ liệu (seed),
+--      lúc đó bảng "membership" cũng bị TRUNCATE theo.
 -- =============================================================================
 
 CREATE OR REPLACE FUNCTION trg_fn_update_membership_derived_attributes()
@@ -146,3 +154,29 @@ CREATE TRIGGER trg_update_membership_derived_attributes
 BEFORE INSERT ON "point_transaction"
 FOR EACH ROW
 EXECUTE FUNCTION trg_fn_update_membership_derived_attributes();
+
+
+-- =============================================================================
+-- SỔ CÁI CHỈ THÊM: CẤM UPDATE / DELETE TRÊN "point_transaction"
+-- -----------------------------------------------------------------------------
+-- Trigger 2.2.2 chỉ tính lại cgv_points / total_points_earned / tier khi INSERT.
+-- Nếu cho sửa hoặc xoá giao dịch cũ thì thẻ hội viên sẽ lệch với lịch sử điểm
+-- (vd: xoá hết giao dịch mà thẻ vẫn giữ 1020 điểm, hạng VIP). Vì vậy chặn hẳn
+-- hai lệnh này; điều chỉnh sai sót bằng cách thêm giao dịch 'adjust'.
+-- =============================================================================
+
+CREATE OR REPLACE FUNCTION trg_fn_point_transaction_append_only()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION 'Lịch sử điểm là sổ cái chỉ thêm: không được % giao dịch [%]. Hãy thêm một giao dịch "adjust" để điều chỉnh điểm.',
+        CASE TG_OP WHEN 'UPDATE' THEN 'sửa' ELSE 'xoá' END, OLD.id;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_point_transaction_append_only ON "point_transaction";
+CREATE TRIGGER trg_point_transaction_append_only
+BEFORE UPDATE OR DELETE ON "point_transaction"
+FOR EACH ROW
+EXECUTE FUNCTION trg_fn_point_transaction_append_only();

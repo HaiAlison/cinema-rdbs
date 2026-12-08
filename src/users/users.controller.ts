@@ -1,4 +1,3 @@
-import { Public } from '../auth/decorators/public.decorator';
 import {
   CreateUserProcedureDto,
   QuerySpendingReportDto,
@@ -156,7 +155,6 @@ export class UsersController {
   // BTL2 MỤC 3: CÁC ENDPOINT DEMO GỌI STORED PROCEDURE & FUNCTION
   // ===========================================================================
 
-  @Public()
   @Post('procedure/create')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
@@ -169,7 +167,6 @@ export class UsersController {
     return this.usersService.createUserViaProcedure(dto);
   }
 
-  @Public()
   @Patch('procedure/:id')
   @ApiOperation({
     summary:
@@ -184,7 +181,6 @@ export class UsersController {
     return this.usersService.updateUserViaProcedure(id, dto);
   }
 
-  @Public()
   @Delete('procedure/:id')
   @ApiOperation({
     summary:
@@ -196,7 +192,6 @@ export class UsersController {
     return this.usersService.deleteUserViaProcedure(id);
   }
 
-  @Public()
   @Get('procedure/list-with-membership')
   @ApiOperation({
     summary:
@@ -211,7 +206,6 @@ export class UsersController {
     );
   }
 
-  @Public()
   @Get('procedure/spending-report')
   @ApiOperation({
     summary:
@@ -224,7 +218,6 @@ export class UsersController {
     );
   }
 
-  @Public()
   @Get('function/:id/loyalty-voucher')
   @ApiOperation({
     summary:
