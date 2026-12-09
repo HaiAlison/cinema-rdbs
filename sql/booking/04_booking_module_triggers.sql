@@ -33,7 +33,7 @@ DECLARE
     v_conflict_booking_code VARCHAR(50);
     v_lock_acquired BOOLEAN;
 BEGIN
-    IF .status = 'cancelled' OR NEW.deleted_at IS NOT NULL THEN
+    IF NEW.status = 'cancelled' OR NEW.deleted_at IS NOT NULL THEN
         RETURN NEW;
     END IF;
 
