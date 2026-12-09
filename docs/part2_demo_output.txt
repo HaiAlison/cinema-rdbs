@@ -1,0 +1,131 @@
+SET
+BEGIN
+
+==================== MỤC 2.1: sp_insert_showtime / sp_delete_showtime ====================
+--- 2.1a ĐÚNG: thêm suất "Mai" lúc 10:00 ngày 20/12/2026 tại CGV Sư Vạn Hạnh - Cinema 05
+               p_new_id               
+--------------------------------------
+ fe1b61ed-f58f-46bb-b388-08e84500e953
+(1 row)
+
+ title |   bat_dau   | ket_thuc_tu_tinh | base_price |  status  | available_seats 
+-------+-------------+------------------+------------+----------+-----------------
+ Mai   | 20/12 10:00 | 20/12 12:11      |   95000.00 | upcoming |             100
+(1 row)
+
+--- 2.1b VI PHẠM: thêm suất có giờ chiếu trong quá khứ (01/12/2026)
+psql:sql/07_part2_report_demo.sql:44: ERROR:  Lỗi nghiệp vụ: Suất chiếu mới phải bắt đầu trong tương lai (nhận được: 2026-12-01 10:00:00+07)!
+--- 2.1c ĐÚNG: xóa suất vừa thêm (chưa chiếu, chưa bán vé) => xóa mềm
+CALL
+                  id                  | da_xoa_mem | is_active 
+--------------------------------------+------------+-----------
+ fe1b61ed-f58f-46bb-b388-08e84500e953 | t          | f
+(1 row)
+
+--- 2.1d VI PHẠM: xóa suất Conan 11/12 10:00 (đã bán 1 vé còn hiệu lực)
+psql:sql/07_part2_report_demo.sql:51: ERROR:  Không thể xóa: Suất chiếu đã có 1 vé còn hiệu lực, hãy hủy/hoàn vé trước!
+
+==================== MỤC 2.2.1: trg_showtime_validate (chống trùng lịch, đệm 15 phút) ====================
+Suất có sẵn trong phòng CGV Sư Vạn Hạnh - Cinema 04 ngày 11/12:
+ title | bat_dau | ket_thuc 
+-------+---------+----------
+ Mai   | 15:00   | 17:11
+(1 row)
+
+--- 2.2.1a ĐÚNG: INSERT suất bắt đầu 17:26 (= 17:11 + 15 phút dọn phòng)
+ bat_dau | ket_thuc |  status  
+---------+----------+----------
+ 17:26   | 19:37    | upcoming
+(1 row)
+
+INSERT 0 1
+--- 2.2.1b VI PHẠM: INSERT suất bắt đầu 17:20 (chỉ cách suất trước 9 phút)
+psql:sql/07_part2_report_demo.sql:76: ERROR:  Phòng chiếu đã có suất "Mai" từ 11/12/2026 15:00 đến 17:11 (cần cách nhau tối thiểu 15 phút) - bị trùng lịch!
+--- 2.2.1c VI PHẠM (thao tác UPDATE): dời suất 17:26 lên 16:00 => chồng lên suất 15:00-17:11
+psql:sql/07_part2_report_demo.sql:80: ERROR:  Phòng chiếu đã có suất "Mai" từ 11/12/2026 15:00 đến 17:11 (cần cách nhau tối thiểu 15 phút) - bị trùng lịch!
+
+==================== MỤC 2.2.2: chuỗi dẫn xuất seat -> room.total_seats (B) -> cinema.total_rooms, total_capacity (A) ====================
+Trước khi thay đổi:
+   phong   | B: room.total_seats |     cum_rap     | A1: total_rooms | A2: total_capacity 
+-----------+---------------------+-----------------+-----------------+--------------------
+ Cinema 05 |                 100 | CGV Sư Vạn Hạnh |               5 |                544
+(1 row)
+
+--- 2.2.2a ĐÚNG: INSERT thêm 1 ghế K1 (ghế thường) vào Cinema 05 => B rồi A tự cập nhật
+INSERT 0 1
+   phong   | B: room.total_seats |     cum_rap     | A1: total_rooms | A2: total_capacity 
+-----------+---------------------+-----------------+-----------------+--------------------
+ Cinema 05 |                 101 | CGV Sư Vạn Hạnh |               5 |                545
+(1 row)
+
+--- 2.2.2b ĐÚNG: xóa mềm ghế K1 (UPDATE deleted_at) => B và A giảm lại
+UPDATE 1
+ B: room.total_seats | A2: total_capacity 
+---------------------+--------------------
+                 100 |                544
+(1 row)
+
+--- 2.2.2c VI PHẠM: sửa tay cột dẫn xuất room.total_seats = 999 => trigger tính lại từ bảng seat
+UPDATE 1
+ B: room.total_seats | A2: total_capacity 
+---------------------+--------------------
+                 100 |                544
+(1 row)
+
+
+==================== MỤC 2.3: Stored Procedures truy vấn (REFCURSOR) ====================
+--- 2.3.1a ĐÚNG: sp_search_cinema_rooms - phòng IMAX tại TP.HCM, sắp xếp theo số ghế giảm dần
+ p_refcursor 
+-------------
+ cur_rooms
+(1 row)
+
+              cinema_id               |     cinema_name      |                  full_address                   |        ward         |  city  | is_active | image_count |               room_id                |   room_name   | room_type | total_seats |          updated_at           
+--------------------------------------+----------------------+-------------------------------------------------+---------------------+--------+-----------+-------------+--------------------------------------+---------------+-----------+-------------+-------------------------------
+ 32111111-1111-4111-8111-111111111104 | CGV Hùng Vương Plaza | 126 Hồng Bàng, Phường Chợ Lớn, TP.HCM           | Phường Chợ Lớn      | TP.HCM | t         |           1 | 33111111-1111-4111-8111-111111111116 | IMAX Chợ Lớn  | imax      |         144 | 2026-12-09 19:30:13.914019+07
+ 32111111-1111-4111-8111-111111111102 | CGV Landmark 81      | 720A Điện Biên Phủ, Phường Thạnh Mỹ Tây, TP.HCM | Phường Thạnh Mỹ Tây | TP.HCM | t         |           1 | 33111111-1111-4111-8111-111111111106 | IMAX Landmark | imax      |         144 | 2026-12-09 19:30:13.914019+07
+ 32111111-1111-4111-8111-111111111103 | CGV SC VivoCity      | 1058 Nguyễn Văn Linh, Phường Tân Hưng, TP.HCM   | Phường Tân Hưng     | TP.HCM | t         |           1 | 33111111-1111-4111-8111-111111111111 | IMAX Vivo     | imax      |         144 | 2026-12-09 19:30:13.914019+07
+ 32111111-1111-4111-8111-111111111101 | CGV Sư Vạn Hạnh      | 11 Sư Vạn Hạnh, Phường Hoà Hưng, TP.HCM         | Phường Hoà Hưng     | TP.HCM | t         |           2 | 33111111-1111-4111-8111-111111111101 | IMAX Theater  | imax      |         144 | 2026-12-09 19:30:13.914019+07
+(4 rows)
+
+CLOSE CURSOR
+--- 2.3.1b VI PHẠM: loại phòng "vip" không thuộc (standard, imax, 4dx)
+psql:sql/07_part2_report_demo.sql:118: ERROR:  Tham số lọc không hợp lệ: Loại phòng "vip" phải thuộc đúng 3 loại EERD (standard, imax, 4dx)!
+--- 2.3.2a ĐÚNG: sp_report_cinema_capacity - cụm rạp TP.HCM có >= 450 ghế (HAVING)
+ p_refcursor  
+--------------
+ cur_capacity
+(1 row)
+
+              cinema_id               |   cinema_name   |        ward         |  city  | active_room_count | total_seat_count | standard_seat_count | premium_seat_count | avg_surcharge | max_surcharge 
+--------------------------------------+-----------------+---------------------+--------+-------------------+------------------+---------------------+--------------------+---------------+---------------
+ 32111111-1111-4111-8111-111111111102 | CGV Landmark 81 | Phường Thạnh Mỹ Tây | TP.HCM |                 5 |              544 |                 176 |                368 |      21194.85 |      60000.00
+ 32111111-1111-4111-8111-111111111103 | CGV SC VivoCity | Phường Tân Hưng     | TP.HCM |                 5 |              544 |                 176 |                368 |      21194.85 |      60000.00
+ 32111111-1111-4111-8111-111111111101 | CGV Sư Vạn Hạnh | Phường Hoà Hưng     | TP.HCM |                 5 |              544 |                 176 |                368 |      21194.85 |      60000.00
+(3 rows)
+
+CLOSE CURSOR
+--- 2.3.2b VI PHẠM: ngưỡng số ghế tối thiểu âm (-1)
+psql:sql/07_part2_report_demo.sql:126: ERROR:  Lỗi tham số [p_min_seats]: Ngưỡng số ghế tối thiểu không được âm (Giá trị: -1)!
+
+==================== MỤC 2.4: Functions dùng CURSOR + LOOP + IF ====================
+--- 2.4.1a ĐÚNG: fn_calc_room_max_revenue - IMAX Theater (CGV Sư Vạn Hạnh), giá gốc 90.000đ
+   cinema_name   |  room_name   | room_type | total_seats | standard_seats | premium_seats | format_surcharge | max_revenue 
+-----------------+--------------+-----------+-------------+----------------+---------------+------------------+-------------
+ CGV Sư Vạn Hạnh | IMAX Theater | imax      |         144 |             36 |           108 |         55000.00 | 24660000.00
+(1 row)
+
+--- 2.4.1b VI PHẠM: giá vé cơ bản = 0
+psql:sql/07_part2_report_demo.sql:138: ERROR:  Lỗi tham số: Giá vé cơ bản (p_base_price) phải lớn hơn 0 (Giá trị: 0)!
+--- 2.4.2a ĐÚNG: fn_find_next_free_slot - IMAX Theater ngày 12/12, phim dài 166 phút
+    (phòng đã có suất 10:00-11:36 => khe 08:00 không đủ, phải dời sang sau 11:36 + 15 phút)
+ khe_trong_som_nhat 
+--------------------
+ 12/12/2026 11:51
+(1 row)
+
+--- 2.4.2b VI PHẠM: thời lượng 500 phút (ngoài khoảng 1..360)
+psql:sql/07_part2_report_demo.sql:146: ERROR:  Lỗi nhập liệu: Thời lượng phải từ 1 đến 360 phút (nhận được: 500)!
+ROLLBACK
+
+>>> Đã ROLLBACK: dữ liệu mẫu giữ nguyên.

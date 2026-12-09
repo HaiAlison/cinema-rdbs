@@ -8,8 +8,9 @@ DROP FUNCTION IF EXISTS public.fn_classify_cinema_tier(UUID);
 -- 2.4.1 HÀM 1: TÍNH DOANH THU TỐI ĐA CỦA 1 PHÒNG CHIẾU KHI LẤP ĐẦY 100% GHẾ
 -- (fn_calc_room_max_revenue)
 -- Nhận khóa chính phòng p_room_id (UUID) chuẩn TypeORM và giá vé cơ bản.
--- Dùng IF/ELSIF xác định phụ phí theo 3 loại phòng EERD (imax, 4dx, standard),
--- mở CURSOR + LOOP duyệt từng ghế đang hoạt động (JOIN public.seat_type) để
+-- Dùng IF/ELSIF ánh xạ 3 loại phòng EERD sang định dạng chiếu trong bảng FORMAT
+-- (imax -> 'IMAX%', 4dx -> '4DX%', standard -> định dạng rẻ nhất đang áp dụng)
+-- và lấy phụ phí từ cột format.surcharge thay vì gán cứng; mở CURSOR + LOOP duyệt từng ghế đang hoạt động (JOIN public.seat_type) để
 -- tính tổng doanh thu tối đa và thống kê cơ cấu ghế thường / ghế phụ thu.
 
 
@@ -46,7 +47,9 @@ DECLARE
     v_room_name         VARCHAR;
     v_room_type         public.room_room_type_enum;
     v_format_surcharge  NUMERIC(12,2) := 0;
-    v_seat_cnt          INT := 0;
+    v_format_pattern    TEXT;
+    v_format_name       VARCHAR;
+    v_seat_cnt         INT := 0;
     v_standard_seat_cnt INT := 0;
     v_premium_seat_cnt  INT := 0;
     v_total_revenue     NUMERIC(14,2) := 0;
@@ -72,13 +75,28 @@ BEGIN
         RAISE EXCEPTION 'Không tìm thấy: Phòng chiếu ID "%" không tồn tại hoặc đã bị xóa!', p_room_id;
     END IF;
 
-    -- 2. Xác định phụ phí định dạng phòng theo đúng 3 loại EERD bằng IF / ELSIF
+    -- 2. Lấy phụ phí định dạng phòng từ bảng FORMAT (không gán cứng)
+    --    IF / ELSIF ánh xạ loại phòng EERD sang tên định dạng chiếu tương ứng.
     IF v_room_type = 'imax'::public.room_room_type_enum THEN
-        v_format_surcharge := 50000;
+        v_format_pattern := 'IMAX%';
     ELSIF v_room_type = '4dx'::public.room_room_type_enum THEN
-        v_format_surcharge := 40000;
+        v_format_pattern := '4DX%';
     ELSE
-        v_format_surcharge := 0;
+        v_format_pattern := NULL;  -- phòng standard: định dạng rẻ nhất (2D)
+    END IF;
+
+    SELECT f.format_name, f.surcharge
+    INTO v_format_name, v_format_surcharge
+    FROM public.format f
+    WHERE f.deleted_at IS NULL
+      AND f.is_active = TRUE
+      AND (v_format_pattern IS NULL OR f.format_name ILIKE v_format_pattern)
+    ORDER BY f.surcharge, f.format_name
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Thiếu dữ liệu: Không có định dạng chiếu đang áp dụng trong bảng FORMAT cho phòng "%" (loại %)!',
+            v_room_name, COALESCE(v_room_type::TEXT, 'standard');
     END IF;
 
     -- 3. Mở CURSOR và duyệt từng ghế bằng LOOP + IF
@@ -113,9 +131,9 @@ BEGIN
     format_surcharge := v_format_surcharge;
     max_revenue      := v_total_revenue;
     revenue_summary  := format(
-        '%s - %s (%s): %s ghế (%s thường, %s phụ thu), Phụ phí phòng: %s VNĐ, Doanh thu tối đa: %s VNĐ',
+        '%s - %s (%s): %s ghế (%s thường, %s phụ thu), Phụ phí định dạng %s: %s VNĐ, Doanh thu tối đa: %s VNĐ',
         v_cinema_name, v_room_name, COALESCE(v_room_type::TEXT, 'standard'), v_seat_cnt,
-        v_standard_seat_cnt, v_premium_seat_cnt, v_format_surcharge, v_total_revenue
+        v_standard_seat_cnt, v_premium_seat_cnt, v_format_name, v_format_surcharge, v_total_revenue
     );
 
     RETURN NEXT;
