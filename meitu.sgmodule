@@ -1,0 +1,8 @@
+#!name=Meitu VIP
+#!desc=Mtxx response rewrite
+
+[Script]
+Mtxx = type=http-response,pattern=^https?:\/\/api\.xiuxiu\.meitu\.com\/v1\/user\/show\.json,requires-body=1,max-size=0,script-path=https://githubusercontent.com
+
+[MITM]
+hostname = %APPEND% https://meitu.com
